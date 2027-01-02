@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
@@ -67,9 +68,23 @@ final class FollowUp {
      */
     private static final Set<String> CONVERSATION = Set.of(
         "alors", "ensuite", "apres", "puis", "maintenant", "pourquoi", "comment", "quoi", "donc", "sinon", "encore",
-        "aussi", "enfin", "plus", "ca", "cela", "oui", "non", "merci", "ok", "okay",
-        "then", "now", "why", "how", "what", "so", "else", "also", "next", "more", "again", "after", "yes", "no",
+        "aussi", "egalement", "enfin", "plus", "ca", "cela", "oui", "non", "merci", "ok", "okay",
+        "then", "now", "why", "how", "what", "so", "else", "also", "too", "next", "more", "again", "after", "yes", "no",
         "thanks", "well");
+
+    /** "aussi", "as well" (#2899): what follows is accepted beside the old value, which stays. */
+    private static final Pattern ALSO = Pattern.compile("(?<![\\p{L}\\p{N}])(?:(aussi|également|egalement)|also|as\\s+well|too)(?![\\p{L}\\p{N}])",
+        Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    /** The words of an "also" itself, folded: « Et aussi … ? », "And … as well?". */
+    private static final Set<String> ADDING = Set.of("et", "aussi", "egalement", "and", "also", "as", "well", "too");
+
+    /** What may lead to the value it adds, folded. No article: it may be the first word of the name, « la Rochelle », « L'Oréal ». */
+    private static final Set<String> LEADING = Set.of("a", "en", "de", "dans", "chez", "pour", "sur", "avec",
+        "in", "at", "for", "from", "of", "on", "to", "with");
+
+    /** « Et … », "And …": it goes on with the previous question, so it is no complete one. */
+    private static final Pattern GOES_ON = Pattern.compile("^\\s*(?:et|and)(?![\\p{L}\\p{N}])", Pattern.CASE_INSENSITIVE);
 
     private static final ObjectMapper JSON = Mappers.reading().build();
 
@@ -102,7 +117,14 @@ final class FollowUp {
             Optional<String> swapped = forTheSearchedText(before, whole(bareMatch.group("word")));
             if (swapped.isPresent()) return swapped.filter(q -> q.length() <= AskPort.MAX_PREVIOUS_CHARS);
         }
+        Matcher also = ALSO.matcher(asked);
+        boolean adds = also.find();
+        if (adds && was.size() == 1 && now.size() == 1) {
+            Optional<String> widened = beside(before, was.get(0), asked, now.get(0), also.group(1) != null ? " ou " : " or ");
+            if (widened.isPresent()) return widened.filter(q -> q.length() <= AskPort.MAX_PREVIOUS_CHARS);
+        }
         Optional<String> understood = accept(model.apply(prompt(previous, question)), previous, question);
+        if (adds && understood.isPresent() && losesAValue(understood.get(), before, asked)) return Optional.empty();
         if (bare && understood.isPresent()) {
             String word = whole(bareMatch.group("word"));
             // the word itself, whole: a resolution without it answers the previous question again
@@ -113,18 +135,61 @@ final class FollowUp {
     }
 
     /**
+     * {@code previous} with {@code added} beside its one value (#2899), for a follow-up that names it and nothing more: the
+     * 7B put it in place of the old one nine times out of ten. Empty when the follow-up says more, or repeats the value, or
+     * the value is written twice, or the two are not of one kind: « en 2025 » and « à Paris » are two conditions.
+     */
+    private static Optional<String> beside(String previous, String value, String asked, String added, String or) {
+        List<String> around = tokens(asked).stream().filter(t -> !t.equals(added)).map(QuestionWords::fold)
+            .filter(t -> !ADDING.contains(t)).toList();
+        boolean sameShape = shape(value).equals(shape(added));
+        boolean alike = around.isEmpty()
+            ? ContainmentIntent.searched(previous).map(QuestionWords.fold(value)::equals).orElse(sameShape)
+            : around.size() == 1 && LEADING.contains(around.get(0)) && (sameShape || !hasDigit(value) && !hasDigit(added))
+                && Pattern.compile("(?<![\\p{L}\\p{N}'])" + around.get(0) + "\\s+\"?" + Pattern.quote(QuestionWords.fold(value)) + "(?![\\p{L}\\p{N}])")
+                    .matcher(QuestionWords.fold(previous)).find();
+        if (added.equalsIgnoreCase(value) || !alike || asked.matches("(?s).*[\\p{L}\\p{N}]['’]" + Pattern.quote(added) + ".*")) return Optional.empty();
+        boolean asText = asked.contains("\"" + added + "\"");
+        return once(previous, value::equalsIgnoreCase).map(old -> previous.substring(0, old.end()) + or
+            + (asText || old.group(1) != null ? "\"" + added + "\"" : added) + previous.substring(old.end()));
+    }
+
+    /** How a value is written: {@code SO-000004} as {@code SO-000005}, {@code GOLD} as {@code SILVER}, {@code Lyon} as {@code Paris}. */
+    private static String shape(String value) {
+        return hasDigit(value) ? value.replaceAll("\\p{N}", "9") : value.equals(value.toUpperCase(Locale.ROOT)) ? "A" : "a";
+    }
+
+    private static boolean hasDigit(String value) {
+        return value.chars().anyMatch(Character::isDigit);
+    }
+
+    /** The one token of {@code sentence} that {@code is}; empty when there is none, or two. */
+    private static Optional<MatchResult> once(String sentence, Predicate<String> is) {
+        List<MatchResult> at = TOKEN.matcher(sentence).results().filter(t -> is.test(whole(t))).toList();
+        return at.size() == 1 ? Optional.of(at.get(0)) : Optional.empty();
+    }
+
+    /**
+     * Whether an "also" lost a value of the previous question, or the text it searched: that answers the new value alone.
+     * A complete question that comes back as asked follows nothing, and loses nothing.
+     */
+    private static boolean losesAValue(String understood, String previous, String asked) {
+        List<String> kept = tokens(understood).stream().map(QuestionWords::fold).toList();
+        List<String> added = values(asked);
+        boolean fragment = tokens(asked).stream().allMatch(t -> added.contains(t) || ADDING.contains(QuestionWords.fold(t))
+            || LEADING.contains(QuestionWords.fold(t)));   // « also in Paris »
+        if (kept.equals(tokens(asked).stream().map(QuestionWords::fold).toList()) && !fragment && !GOES_ON.matcher(asked).find()) return false;
+        return values(previous).stream().map(QuestionWords::fold).anyMatch(v -> !kept.contains(v))
+            || ContainmentIntent.searched(previous).filter(t -> !kept.contains(t)).isPresent();
+    }
+
+    /**
      * {@code previous} with {@code word} in place of the one text it searches, written once — or empty: no such text,
      * or a text the question writes twice.
      */
     private static Optional<String> forTheSearchedText(String previous, String word) {
-        Optional<String> searched = ContainmentIntent.searched(previous);
-        if (searched.isEmpty()) return Optional.empty();
-        List<MatchResult> at = TOKEN.matcher(previous).results()
-            .filter(t -> QuestionWords.fold(whole(t)).equals(searched.get())).toList();
-        if (at.size() != 1) return Optional.empty();
-        MatchResult t = at.get(0);
-        String replacement = t.group(1) != null ? "\"" + word + "\"" : word;
-        return Optional.of(previous.substring(0, t.start()) + replacement + previous.substring(t.end()));
+        return ContainmentIntent.searched(previous).flatMap(searched -> once(previous, w -> QuestionWords.fold(w).equals(searched)))
+            .map(t -> previous.substring(0, t.start()) + (t.group(1) != null ? "\"" + word + "\"" : word) + previous.substring(t.end()));
     }
 
     /**

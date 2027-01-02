@@ -241,6 +241,22 @@ spec:
 
 The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
 
+The first apply warns on stderr, one line per source table:
+
+```
+$ lm process apply -f docs/apps/demo/processes/30-lyon-customer.yaml
+Applied process "lyon-customer" → table connector.v_acmecustomer, emits decision.lyon
+warning: managed index on connector.t_acme_desk_erp is pending; Entity Process reads may be slower until it is ready
+warning: managed index on connector.t_acme_desk_crm is pending; Entity Process reads may be slower until it is ready
+```
+
+A few seconds later, the same command says only the first line:
+
+```
+$ lm process apply -f docs/apps/demo/processes/30-lyon-customer.yaml
+Applied process "lyon-customer" → table connector.v_acmecustomer, emits decision.lyon
+```
+
 - **A fused row decides when it enters the rule**, keyed by its match key. A change that keeps it
   inside decides nothing; a replay of the same event decides nothing twice.
 - **Columns:** `when`, `{col}` in the message, `emit.fields` and `emit.key` are columns of the
@@ -297,28 +313,12 @@ The full file is `docs/apps/demo/processes/30-lyon-customer.yaml`.
   ([Join a period's window](../entities-metric-joins.md#join-a-periods-window)).
 - **The rows already there when the process is applied** are its starting point, read once, silently
   ([Decided on entry](#decided-on-entry)).
-- **Not covered:** an Entity re-applied with another match key. The process does not read its rows
-  again: an order already inside under its new key decides at its next change. Turn the process
-  off and on (`lm process disable`, then `enable`) to start from what is there.
-
-The first apply warns on stderr, one line per source table:
-
-```
-$ lm process apply -f docs/apps/demo/processes/30-lyon-customer.yaml
-Applied process "lyon-customer" → table connector.v_acmecustomer, emits decision.lyon
-warning: managed index on connector.t_acme_desk_erp is pending; Entity Process reads may be slower until it is ready
-warning: managed index on connector.t_acme_desk_crm is pending; Entity Process reads may be slower until it is ready
-```
-
-A few seconds later, the same command says only the first line:
-
-```
-$ lm process apply -f docs/apps/demo/processes/30-lyon-customer.yaml
-Applied process "lyon-customer" → table connector.v_acmecustomer, emits decision.lyon
-```
+- **An Entity applied again with another match key** gives the process a new starting point: it reads
+  the rows once more, silently ([Decided on entry](#decided-on-entry)).
 
 An Entity that matches on a decimal applies. A process on it does not
-(`docs/apps/demo/entities/66-partner-by-amount.yaml`, `docs/apps/demo/processes/63-refused-decimal-key.yaml`):
+(`docs/apps/demo/entities/66-partner-by-amount.yaml`, `docs/apps/demo/processes/63-refused-decimal-key.yaml`).
+Its rows come from the connector of `docs/apps/demo/sources/72-due-partner-typed.yaml`, applied and run first:
 
 ```
 $ lm entity apply -f docs/apps/demo/entities/66-partner-by-amount.yaml
@@ -554,6 +554,9 @@ a new row, so it decides again — what the apply's warning announced.
   ([below](#the-connector-of-a-watched-table-is-deleted)).
 - **Off, then on.** `lm process enable` starts again from a new silent read: what changed while it
   was off was not seen ([Turn a process off](#turn-a-process-off)).
+- **Two runs within a few seconds.** The process looks at a row as it is when its turn comes, every 5
+  seconds. A row that enters the condition and leaves it in between decides nothing. A
+  [Workflow's entry](workflows-entries.md) counts every version instead.
 - **An empty value is not « outside ».** When a column the condition reads is empty (a `NULL`, a
   lookup row missing), the row keeps where it was. A row inside stays inside, and does not decide
   again when the value comes back. A row empty since the process started does not decide either
@@ -803,7 +806,8 @@ Error: API error 404: unknown process: litige-ouvert
 ```
 
 **Result:** `disable` stops it firing and keeps the manifest; `enable` puts it back, from a new
-silent read: what changed while it was off is its starting point. `rm` removes
+silent read: what changed while it was off is its starting point. Applied again while it is off, a process stays off, and the
+apply says so: `warning: still disabled, as it was before this apply: lm process enable litige-ouvert turns it on`. `rm` removes
 it for good, with no prompt. In the TUI's `:processes`, the same gestures are `^P` and `Del` on
 the row under the cursor. There is no `lm process get`: `e` in the TUI re-opens the stored
 manifest.

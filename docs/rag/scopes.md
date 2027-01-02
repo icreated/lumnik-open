@@ -4,6 +4,8 @@
 > screen. By default it keeps every answer inside one declared scope; opt-in `scope:<name>`
 > Keycloak roles turn it into a need-to-know boundary too.
 
+New to scopes? [Users, roles and scopes — start here](../security/start-here.md) follows one user, step by step.
+
 Every `lm ask` example passes `--scope`. This page defines what a scope actually is, how one
 comes to exist, and what it guarantees.
 

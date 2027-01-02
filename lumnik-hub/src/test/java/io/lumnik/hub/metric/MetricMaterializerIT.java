@@ -56,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -439,7 +440,7 @@ class MetricMaterializerIT {
         applied(METRIC, 1L);
         Due due = due(1L);
         doThrow(new IllegalStateException("the admin pool is down")).when(refreshes)
-            .ended(eq(1L), eq(METRIC), anyLong(), eq(PUBLISHED), any());
+            .ended(eq(1L), eq(METRIC), anyLong(), anyInt(), eq(PUBLISHED), any());
 
         assertThatThrownBy(() -> materializer.materialize(due)).hasMessage("the admin pool is down");
         assertThat(current(1L).requestSeq()).isEqualTo(due.requestSeq());
@@ -514,7 +515,7 @@ class MetricMaterializerIT {
         assertThat(materializer.materialize(due)).isEqualTo(SUPERSEDED);
         assertThat(computed).as("no generation was written").isFalse();
         assertThat(generations(1L)).containsExactly(published);
-        verify(refreshes, never()).ended(eq(1L), eq(METRIC), anyLong(), eq(SUPERSEDED), any());
+        verify(refreshes, never()).ended(eq(1L), eq(METRIC), anyLong(), anyInt(), eq(SUPERSEDED), any());
     }
 
     /** C2: the compute view gone (the metric deleted, invalid, or no longer materialised) is the metric gone. */

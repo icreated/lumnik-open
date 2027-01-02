@@ -109,7 +109,8 @@ class MetricCompilerTest {
                 + "p.disputed::bigint AS \"_disputed\" "
                 + "FROM core.metric_point p JOIN core.metric_generation g "
                 + "ON g.id = p.generation_id AND g.tenant_id = p.tenant_id "
-                + "WHERE g.metric = 'open_orders' AND g.definition_version = 3 AND g.current",
+                + "WHERE g.metric = 'open_orders' AND g.definition_version = 3 AND g.current"
+                + " AND g.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint",
             "GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_app",
             "DO $lumnik_metric$ BEGIN GRANT SELECT ON connector.\"metric_open_orders\" TO lumnik_readonly; "
                 + "EXCEPTION WHEN undefined_object THEN NULL; END $lumnik_metric$");
@@ -911,7 +912,8 @@ class MetricCompilerTest {
                     .map(c -> "(p.measures ->> '" + c + "')::" + types.get(c) + " AS \"" + c + "\"").toList())
                 + ", p.disputed::bigint AS \"_disputed\" FROM core.metric_point p JOIN core.metric_generation g "
                 + "ON g.id = p.generation_id AND g.tenant_id = p.tenant_id "
-                + "WHERE g.metric = 'stock_consumption' AND g.definition_version = 2 AND g.current");
+                + "WHERE g.metric = 'stock_consumption' AND g.definition_version = 2 AND g.current"
+                + " AND g.tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint");
         assertThat(MetricCompiler.publishedStatements(v, 2, types).getFirst())
             .contains("(p.measures ->> 'abc_class')::text AS \"abc_class\"")
             .contains("(p.measures ->> 'abc_class_count')::bigint AS \"abc_class_count\"")

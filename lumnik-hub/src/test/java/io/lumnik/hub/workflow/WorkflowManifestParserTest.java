@@ -7,6 +7,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import java.util.stream.Stream;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -383,6 +384,30 @@ class WorkflowManifestParserTest {
         WorkflowManifest m = parser.parse(VALID);
         assertThat(m.key()).isNull();
         assertThat(m.dormancy()).isNull();
+    }
+
+    /**
+     * #2895: taken at the apply, it then logged an error at every sweep and alerted nobody. One stored before is still read:
+     * the tenant's list of Workflows would fail with it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = { "100000000000000000000d", "1000000000d", "1000000000m" })
+    void a_dormancy_too_long_to_count_is_refused(String after) {
+        String yaml = WITH_DORMANCY.replace("after: 30d", "after: " + after);
+        assertThatThrownBy(() -> strictly(yaml))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("spec.dormancy.after")
+            .hasMessageContaining("at most nine digits")
+            .hasMessageContaining(after);
+        assertThat(parser.parse(yaml).dormancy().after()).isEqualTo(after);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "999999999d", "999999999h", "999999999m" })
+    void the_longest_dormancy_still_gives_a_date(String after) {
+        WorkflowManifest m = strictly(WITH_DORMANCY.replace("after: 30d", "after: " + after));
+
+        assertThat(Instant.now().plus(m.dormancy().duration())).isAfter(Instant.now());
     }
 
     @Test

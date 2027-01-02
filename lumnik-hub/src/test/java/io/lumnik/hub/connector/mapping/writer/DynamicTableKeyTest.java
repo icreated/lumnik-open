@@ -70,7 +70,7 @@ class DynamicTableKeyTest {
   @Test
   void two_long_names_whose_java_hash_collides_still_name_two_indexes() {
     // "Aa" and "BB" share their String.hashCode(): a name told apart only by such a hash is not told apart.
-    String start = "t_" + "x".repeat(60);
+    String start = "t_" + "x".repeat(59);   // the longest table name there is, 63 bytes with the two letters
     MappingTarget.Table aa = keyed(start + "Aa");
     MappingTarget.Table bb = keyed(start + "BB");
 

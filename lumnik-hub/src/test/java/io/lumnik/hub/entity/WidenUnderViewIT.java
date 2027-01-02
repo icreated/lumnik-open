@@ -15,6 +15,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricDelete;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.testsupport.ConnectionGate;
 import io.lumnik.hub.testsupport.LockWaits;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -98,7 +99,7 @@ class WidenUnderViewIT {
     }
 
     private String one(String query) throws Exception {
-        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+        try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery(query)) {
             return rs.next() ? rs.getString(1) : null;
         }

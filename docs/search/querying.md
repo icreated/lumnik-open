@@ -403,7 +403,7 @@ For an application. The CLI sends one request:
 |---|---|
 | `q` | the query, 1 to 200 characters (required) |
 | `entity` | one entity name; absent means every entity you may read |
-| `limit` | 1 to 100, default 20; outside the range is refused with `400` |
+| `limit` | 1 to 100, default 20; outside the range is refused with `400`, and a text that is no number with `404 {"error":"HTTP 404 Not Found"}` |
 | `cursor` | the `nextCursor` of the previous page |
 | `facet.<field>` | a filter on a declared facet field; at most 10 fields, each once |
 | `scope` | a business scope: keep only the entities that carry it, among those you may read (what the PWA sends). See below |
@@ -491,6 +491,10 @@ $ curl -s -H "Authorization: Bearer $TOKEN" \
 | `facets` | per facet field, values and counts over the whole match | — |
 | `nextCursor` | the next page's cursor | `null` on the last page |
 | `asOf` | the index's freshness | — |
+
+**`highlights` is not safe HTML.** The matched words are between `<b>` and `</b>` (`<em>` and `</em>` on a cluster), and the
+rest is the source's own text, as it is: a value that holds `<img src=x onerror=…>` comes out whole. Show it as text, or
+escape everything but those tags. The PWA and `lm` do.
 
 An Entity whose `weight` is in `kg` and whose `amount` is in the currency each row names:
 

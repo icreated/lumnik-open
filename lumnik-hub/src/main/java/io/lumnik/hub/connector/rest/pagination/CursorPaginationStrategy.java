@@ -41,7 +41,7 @@ public class CursorPaginationStrategy implements PaginationStrategy {
             String cursor = PaginationSupport.cursor(resp, cursorPath);
             return cursor == null ? null : binding.bind(current, cursor);
         }
-        if (!Boolean.TRUE.equals(PaginationSupport.flag(resp.json(), hasMorePath, "has_more_path"))) return null;
+        if (!Boolean.TRUE.equals(PaginationSupport.flag(resp, hasMorePath, "has_more_path"))) return null;
         return binding.bind(current, PaginationSupport.cursorWhileMore(resp, cursorPath));
     }
 

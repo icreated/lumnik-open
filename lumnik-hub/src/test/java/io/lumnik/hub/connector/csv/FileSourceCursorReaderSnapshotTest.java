@@ -224,6 +224,19 @@ class FileSourceCursorReaderSnapshotTest {
         assertThat(ReaderTestContexts.rowsOf(read)).extracting(row -> row.get("id")).containsExactly("1");
     }
 
+    /** #2892: a guard refused the version read whole; the file is read from its first row, and waited for when it is gone. */
+    @Test
+    void a_refused_snapshot_is_read_whole_again_and_refused_when_it_is_gone() {
+        source.listed = new FileDescriptor(PATH, 18, T1, null);
+        source.content = "id,name\n1,a\n2,b\n";
+        assertThat(readToTheEnd(CsvFullRefresh.REFUSED)).containsExactly("1", "2");
+
+        source.listed = null;
+        assertThatThrownBy(() -> reader("none").read(1, CsvFullRefresh.REFUSED, ReaderTestContexts.of(run())))
+            .isInstanceOf(ConnectorException.class)
+            .hasMessageContaining(PATH + " is gone, and the last run did not publish it").hasMessageContaining("reset-cursor");
+    }
+
     /** Every row a run reads from {@code from}, one row a chunk, to the end of the file. */
     private List<Object> readToTheEnd(ConnectorCursor from) {
         ConnectorContext run = ReaderTestContexts.of(run());

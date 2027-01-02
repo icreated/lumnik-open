@@ -89,7 +89,7 @@ public final class EntitySpanSql {
     String end = "coalesce(" + to + ", 'infinity'::timestamptz)";
     ClockOperand most = ClockOperand.ago(s.atMost());
     String atMost = "(" + most.amount().toPlainString() + " * interval '" + unit(most.unit()) + "')";
-    String key = keyed(m, sources, s);
+    String key = keyed(m, sources, s) + EntityViewCompiler.ownRows(s.readings(), sources, " AND ", "");
     EntityManifest.Span.When w = s.condition();
     String hit = quoteIdent(w.column()) + " " + w.op() + " "
         + (w.rowColumn() != null ? "f." + quoteIdent(w.rowColumn()) : w.number());

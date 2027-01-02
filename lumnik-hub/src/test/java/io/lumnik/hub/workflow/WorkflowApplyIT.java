@@ -274,6 +274,12 @@ class WorkflowApplyIT {
         asIntegrator().when().get("/api/workflows")
             .then().body("find { it.name == 'wf-disable-it' }.enabled", is(false));
 
+        // #2889: an apply leaves the switch as it is, and says so
+        asIntegrator().contentType("application/yaml").body(DISABLE_YAML).post("/api/workflows/apply").then().statusCode(200)
+            .body("warnings", hasItem("still disabled, as it was before this apply: lm workflow enable wf-disable-it turns it on"));
+        asIntegrator().when().get("/api/workflows")
+            .then().body("find { it.name == 'wf-disable-it' }.enabled", is(false));
+
         asIntegrator().contentType("application/json").body("{\"enabled\": true}")
             .put("/api/workflows/wf-disable-it/enabled").then().statusCode(200);
         asIntegrator().when().get("/api/workflows")

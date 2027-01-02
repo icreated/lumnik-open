@@ -31,7 +31,6 @@ import io.lumnik.llm.spi.ChatPort;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import io.lumnik.testkit.auth.TestIdentity;
 import jakarta.inject.Inject;
 import java.math.BigDecimal;
@@ -59,12 +58,8 @@ import org.mockito.Mockito;
  * #2150: an answer whose every number is a value of the metric views it read cites them — the measures that hold those
  * numbers, their units and definitions, the version they came from, and whether a disputed row lies behind it. The
  * model is a mock: the SQL is seeded, and the agent runs it as an ask does.
- *
- * <p>Under {@link ReadonlyTransactionsProfile}, as {@code DisputedRowsSnapshotIT}: production enlists the Ask's
- * connection in the read's transaction, which is what the probe is claimed to run in; %test does not.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class MetricCitationIT {
 
     private static final long TENANT = 1L;

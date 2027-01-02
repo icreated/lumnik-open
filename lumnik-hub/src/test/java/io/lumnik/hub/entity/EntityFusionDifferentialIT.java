@@ -3,6 +3,7 @@ package io.lumnik.hub.entity;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -238,6 +239,7 @@ class EntityFusionDifferentialIT {
       c.setAutoCommit(false);   // the zone is SET LOCAL, so the pooled connection keeps its own; the views roll back too
       try {
         st.execute("SET LOCAL TIME ZONE 'UTC'");
+        TenantReads.name(c, 1);
         EntityViewCompiler.Sources sources = EntityViewCompiler.sources(c, m);
         String create = compiler.buildStatements(m, sources).stream().filter(s -> s.startsWith("CREATE VIEW "))
             .findFirst().orElseThrow();
@@ -266,6 +268,7 @@ class EntityFusionDifferentialIT {
       c.setAutoCommit(false);   // the zone is SET LOCAL, so the pooled connection keeps its own
       try {
         st.execute("SET LOCAL TIME ZONE 'UTC'");
+        TenantReads.name(c, 1);
         EntityViewCompiler.Sources sources = EntityViewCompiler.sources(c, m);
         EntityViewCompiler.ProbeRelation r = compiler.probeRelation(m, sources, probed, filtered).orElseThrow();
         List<String> carried = new ArrayList<>(List.of(probed));

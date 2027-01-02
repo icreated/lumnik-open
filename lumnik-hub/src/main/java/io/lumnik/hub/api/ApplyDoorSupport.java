@@ -32,6 +32,14 @@ public final class ApplyDoorSupport {
             + String.join(", ", unknown) + " — kind:" + kind + " honors " + honoredSurface));
     }
 
+    /**
+     * What an apply says of a Process or a Workflow that was switched off and stays so (#2889): "applied" alone reads as
+     * "on", and a green pipeline leaves it silent.
+     */
+    public static String stillDisabled(String kind, String name) {
+        return "still disabled, as it was before this apply: lm " + kind + " enable " + name + " turns it on";
+    }
+
     /** Confirmed byte-identical across the two doors that have this check (View, App) — same
      *  slug pattern, same message text; only the RESERVED_NAMES contents differ. Process and
      *  Workflow validate name shape inside their own parser instead and never call this. */

@@ -15,6 +15,7 @@ import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.hub.unit.UnitsManifestParser;
 import io.lumnik.hub.unit.UnitsStore;
@@ -139,7 +140,8 @@ class UnitNamedLaterIT {
 
     /** What the metric serves: its total, or nothing. */
     private Optional<String> served(String metric) {
-        return Jdbc.queryOne(adminDs, "served", "SELECT trim_scale(total)::text FROM " + MetricCompiler.viewName(metric), _ -> {}, rs -> rs.getString(1));
+        return TenantReads.query(adminDs, 1, "served", "SELECT trim_scale(total)::text FROM " + MetricCompiler.viewName(metric),
+            _ -> {}, rs -> rs.getString(1)).stream().findFirst();
     }
 
     private boolean owed(String metric) {

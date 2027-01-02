@@ -16,6 +16,7 @@ import io.lumnik.hub.connector.rest.auth.SecretRedactor;
 import io.lumnik.hub.json.JsonNodes;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.function.Function;
@@ -120,15 +121,35 @@ public final class PaginationSupport {
         Pattern.compile("(\\d{1,18})|(?!bytes\\s)\\S+\\s+(?:\\d{1,18}-\\d{1,18}|\\*)/(\\d{1,18})",
             Pattern.CASE_INSENSITIVE);
 
+    /** The flag at {@code path}, as the body's own language writes one: {@link #flag(JsonNode, String, String)} or {@link #xmlFlag}. */
+    static Boolean flag(RestResponse resp, String path, String key) {
+        return resp.xml() ? xmlFlag(resp.json(), path, key) : flag(resp.json(), path, key);
+    }
+
     /**
      * A pagination flag at {@code path}: {@code true}, {@code false}, or {@code null} when the body does not carry it.
-     * Anything else is refused by its key and its JSON type, never its value — the value may be a token. SOAP reads
-     * its flags leniently instead ({@code SoapPaginationStrategy}): XML carries no types.
+     * Anything else is refused by its key and its JSON type, never its value — the value may be a token.
      */
     static Boolean flag(JsonNode json, String path, String key) {
         Object v = one(JsonPathExtractor.read(json, path), key);
         if (v == null || v instanceof Boolean) return (Boolean) v;
         throw new ConnectorException("pagination." + key + " must read a boolean, not " + JsonNodes.typeOf(v));
+    }
+
+    /**
+     * A {@link #flag} written in XML, which carries no types: {@code true} or {@code false} as a text, or XML Schema's other
+     * spelling, {@code 1} and {@code 0} (#2887). {@code null} when it is absent or empty; any other is refused.
+     */
+    public static Boolean xmlFlag(JsonNode json, String path, String key) {
+        Object v = one(JsonPathExtractor.read(json, path), key);
+        if (v == null) return null;
+        return switch (v.toString().strip().toLowerCase(Locale.ROOT)) {
+            case "" -> null;
+            case "true", "1" -> true;
+            case "false", "0" -> false;
+            default -> throw new ConnectorException("pagination." + key + " must read true, false, 1 or 0: it reads "
+                + JsonNodes.typeOf(v) + " that is none of them");
+        };
     }
 
     /**

@@ -7,6 +7,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -85,6 +87,44 @@ class PlatformIntegrationsIT {
             .body("error", containsString("eventTypes"));
         asAdmin().get("/api/platform/integrations/" + createdId)
         .then().statusCode(200).body("enabled", is(true));
+    }
+
+    @ParameterizedTest @Order(3)
+    @ValueSource(strings = {",\"eventTypes\":[]", "", ",\"eventTypes\":null"})
+    void create_without_an_event_type_is_refused_by_name(String eventTypes) {
+        // #2896: the empty list came back as a 500.
+        asAdmin()
+            .body("{\"name\":\"n8n-deaf\",\"targetUrl\":\"http://localhost:9/webhook\",\"secret\":\"s3cret\"" + eventTypes + "}")
+            .post("/api/platform/integrations")
+        .then().statusCode(400).body("error", startsWith("eventTypes"));
+        asAdmin().get("/api/platform/integrations")
+        .then().body("find { it.name == 'n8n-deaf' }", nullValue());
+    }
+
+    @Test @Order(3)
+    void update_to_no_event_type_is_refused_by_name() {
+        asAdmin().body("{\"eventTypes\":[]}").put("/api/platform/integrations/" + createdId)
+        .then().statusCode(400).body("error", startsWith("eventTypes"));
+        asAdmin().get("/api/platform/integrations/" + createdId)
+        .then().statusCode(200).body("eventTypes", contains("decision.*"));
+    }
+
+    @Test @Order(3)
+    void a_type_nothing_publishes_is_said_on_create_and_on_update_only() {
+        long id = ((Number) asAdmin()
+            .body("{\"name\":\"n8n-typo\",\"targetUrl\":\"http://localhost:9/webhook\",\"secret\":\"s3cret\","
+                + "\"eventTypes\":[\"conector.run.failed\",\"connector.run.failed\",\"workflow.*\",\"repair.*\"]}")
+            .post("/api/platform/integrations")
+        .then().statusCode(201)
+            .body("warnings", contains(containsString("'conector.run.failed'"), containsString("'repair.*'")))
+            .extract().path("id")).longValue();
+
+        asAdmin().get("/api/platform/integrations/" + id).then().body("$", not(hasKey("warnings")));
+        asAdmin().body("{\"enabled\":false}").put("/api/platform/integrations/" + id)
+        .then().statusCode(200).body("$", not(hasKey("warnings")));
+        asAdmin().body("{\"eventTypes\":[\"decision.litige\",\"org.create\"]}").put("/api/platform/integrations/" + id)
+        .then().statusCode(200).body("warnings", contains(containsString("'org.create'")));
+        asAdmin().delete("/api/platform/integrations/" + id).then().statusCode(204);
     }
 
     @Test @Order(4)

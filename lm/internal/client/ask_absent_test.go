@@ -43,6 +43,7 @@ func TestAskDoorsOnAnOpenHubNameTheEdition(t *testing.T) {
 		"search":  func(c *Client) error { _, err := c.RagSearch("q", 5, ""); return err },
 		"corpora": func(c *Client) error { _, err := c.RagCorpora(); return err },
 		"scopes":  func(c *Client) error { _, err := c.RagScopes(); return err },
+		"reindex": func(c *Client) error { return c.RagReindex() },
 	}
 	for name, call := range doors {
 		t.Run(name, func(t *testing.T) {
@@ -58,10 +59,13 @@ func TestAskDoorsOnAnOpenHubNameTheEdition(t *testing.T) {
 
 func TestAskDoorOnAProHubWithTheAIOffSaysSwitchedOff(t *testing.T) {
 	me := 0
-	_, err := askHub(t, 404, "", "commercial", &me).RagAsk("q", "", "", "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "this hub has the AI switched off")
-	assert.Contains(t, err.Error(), "LUMNIK_AI_ENABLED")
+	hub := askHub(t, 404, "", "commercial", &me)
+	_, ask := hub.RagAsk("q", "", "", "")
+	for _, err := range []error{ask, hub.RagReindex()} {
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "this hub has the AI switched off")
+		assert.Contains(t, err.Error(), "LUMNIK_AI_ENABLED")
+	}
 }
 
 func TestAProHub404WithAReasonKeepsTheReason(t *testing.T) {

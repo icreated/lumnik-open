@@ -2,10 +2,9 @@ package io.lumnik.hub.process;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
-import io.lumnik.hub.entity.EntityManifestParser;
-import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.event.EventOutboxRow.Position;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -34,7 +33,6 @@ class RunEvaluationIT {
     @Inject @DataSource("admin") AgroalDataSource adminDs;
     @Inject ProcessManifestStore store;
     @Inject EntityProcessTargets targets;
-    @Inject EntityRegistry entities;
 
     @Test
     void a_process_applied_after_the_run_started_does_not_make_it_evaluated() {
@@ -140,7 +138,7 @@ class RunEvaluationIT {
         String source = "t_src_" + n;
         String lookup = "t_lookup_" + n;
         String entity = "Eval" + n;
-        entities.put(new EntityManifestParser().parse("""
+        SharedEntities.store("""
             kind: Entity
             name: %s
             match: [code]
@@ -153,7 +151,7 @@ class RunEvaluationIT {
                 from: ref
                 to: ref
                 map: { label: label }
-            """.formatted(entity, source, lookup)), TENANT);
+            """.formatted(entity, source, lookup), TENANT);
         try {
             apply("on-entity-" + n, "connector.v_" + entity.toLowerCase(Locale.ROOT));
             UUID onSource = seedEndedRun(targets.readersOf(TENANT, "connector." + source));
@@ -162,7 +160,7 @@ class RunEvaluationIT {
             assertThat(evaluated(onSource)).as("the fusing Entity's process reads the source as the cursor passes").isTrue();
             assertThat(evaluated(onLookup)).as("the joining Entity's process decides after the fan-out").isNull();
         } finally {
-            entities.remove(entity);
+            SharedEntities.remove(entity);
         }
     }
 
@@ -179,7 +177,7 @@ class RunEvaluationIT {
         UUID run = seedEndedRun(targets.readersOf(TENANT, table));
         assertThat(evaluated(run)).isTrue();
 
-        entities.put(new EntityManifestParser().parse("""
+        SharedEntities.store("""
             kind: Entity
             name: %s
             match: [code]
@@ -187,12 +185,12 @@ class RunEvaluationIT {
             sources:
               - table: %s
                 map: { code: code }
-            """.formatted(entity, table.substring("connector.".length()))), TENANT);
+            """.formatted(entity, table.substring("connector.".length())), TENANT);
         try {
             apply("on-late-" + n, "connector.v_" + entity.toLowerCase(Locale.ROOT));
             assertThat(evaluated(run)).isTrue();
         } finally {
-            entities.remove(entity);
+            SharedEntities.remove(entity);
         }
     }
 

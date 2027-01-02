@@ -4,6 +4,9 @@
 > are console gestures; the hub follows the token. `lm` has no command for users, roles or
 > tenants.
 
+!!! tip "First time in Keycloak?"
+    [Users, roles and scopes — start here](start-here.md) shows each screen, with one user from start to finish.
+
 ## How lumnik identifies a user
 
 lumnik trusts four claims from the access token:
@@ -47,7 +50,7 @@ For an external IdP, see [Bring your own IdP](byo-idp.md) and [SCIM](scim.md).
 2. **Credentials** tab: set a password, or let your IdP federation handle it. A new install's
    realm asks for 12 characters at least, different from the username and the email. An older
    install keeps its own rule until you change it ([upgrade note](../operations/upgrade.md#the-bundled-keycloak-realm-is-stricter)).
-3. **Role mapping** tab → **Assign role** → `lm_user`, plus any `scope:*` role.
+3. **Role mapping** tab → **Assign role** → **Realm roles** → `lm_user`, plus any `scope:*` role.
 
 **Tenant id** and **Hub user id** are admin-only fields: the user never sees them on their account
 page, and cannot change them.
@@ -77,7 +80,7 @@ unscoped, tenant-wide.
 
 1. **Realm roles → Create role**: name it `scope:ventes`. `ventes` is a scope
    your connectors and entities declare under `scopes:`.
-2. **Users →** the user → **Role mapping → Assign role** → `scope:ventes`.
+2. **Users →** the user → **Role mapping → Assign role → Realm roles** → `scope:ventes`.
 
 To revoke, remove that role from the same **Role mapping** tab.
 

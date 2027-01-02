@@ -2,10 +2,10 @@ package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
@@ -14,7 +14,6 @@ import io.lumnik.hub.unit.UnitsStore;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +41,6 @@ import static org.hamcrest.Matchers.not;
  * and °C, whatever wrote them; a unit read per row that converts into none is {@code NULL}, named in {@code _units}.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class EntitySourceUnitsIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -108,7 +106,7 @@ class EntitySourceUnitsIT {
   /** sku → the view's row: weight, temperature, weight_g, _conflicts and _units, as text. */
   private Map<String, Map<String, String>> rows() throws Exception {
     Map<String, Map<String, String>> rows = new LinkedHashMap<>();
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT sku, weight::text, temperature::text, weight_g::text, _conflicts::text, "
              + "_units::text FROM connector.v_suitem ORDER BY sku")) {
       while (rs.next()) {
@@ -277,7 +275,7 @@ class EntitySourceUnitsIT {
           - table: t_su_eu
             map: { sku: sku, kg: _u0 }
         """).then().log().ifValidationFails().statusCode(200);
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT sku, _u0::text, temperature::text, _units::text FROM connector.v_suslot "
              + "WHERE sku IN ('B', 'E') ORDER BY sku")) {
       assertThat(rs.next()).isTrue();
@@ -315,7 +313,7 @@ class EntitySourceUnitsIT {
             map: { sku: sku, t: temperature, code: temperature_code }
             units: { temperature: "{temperature_code}" }
         """).then().log().ifValidationFails().statusCode(200);
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT temperature::text, _units::text FROM connector.v_sucode")) {
       assertThat(rs.next()).isTrue();
       assertThat(rs.getString(1)).isNull();
@@ -588,7 +586,7 @@ class EntitySourceUnitsIT {
 
   /** Row X's _units of v_sulate, as text: the units it read as none. */
   private String lateUnits() throws Exception {
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT coalesce(_units::text, '') FROM connector.v_sulate WHERE sku = 'X'")) {
       rs.next();
       return rs.getString(1);
@@ -598,7 +596,7 @@ class EntitySourceUnitsIT {
   /** sku → volume, as text, of {@code view}. */
   private Map<String, String> volumes(String view) throws Exception {
     Map<String, String> volumes = new LinkedHashMap<>();
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT sku, volume::text FROM connector." + view + " ORDER BY sku")) {
       while (rs.next()) volumes.put(rs.getString(1), rs.getString(2));
     }

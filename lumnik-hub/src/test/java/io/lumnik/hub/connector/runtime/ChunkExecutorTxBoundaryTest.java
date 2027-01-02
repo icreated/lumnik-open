@@ -171,6 +171,9 @@ class ChunkExecutorTxBoundaryTest {
         final AtomicBoolean txWhenEnding = new AtomicBoolean(true);   // fail-closed
         final AtomicLong countedWhenEnding = new AtomicLong(-1);
         final boolean refuses;
+        /** Whether the end published its source whole, and what it leaves in place of a position when it did not. */
+        boolean whole;
+        ConnectorCursor unfinished = ConnectorCursor.empty();
         /** Run as the stream is ended, once it has recorded what stands. */
         Runnable ending = () -> { };
 
@@ -193,7 +196,11 @@ class ChunkExecutorTxBoundaryTest {
                 countedWhenEnding.set(runs.findById(runId).getRecordsIn());
             });
             ending.run();
-            return refuses ? new StreamEnd.Refused("refused at the end") : new StreamEnd.Removed(0);
+            return refuses ? new StreamEnd.Refused("refused at the end") : new StreamEnd.Removed(0, whole, false);
+        }
+
+        @Override public ConnectorCursor afterUnfinishedStream(ConnectorContext ctx) {
+            return unfinished;
         }
     }
 
@@ -351,6 +358,26 @@ class ChunkExecutorTxBoundaryTest {
             () -> exec.executeChunk(run, new EndingType(false), endpoint, ConnectorCursor.empty(), null))).isInstanceOf(ChunkResult.Failure.class));
 
         assertThat(persistedCursor()).isNotNull();
+    }
+
+    /**
+     * #2892: what a type leaves for a source it did not publish says something false of one it did: published whole, only the
+     * storing of its end failed, twice. No position is left, and nothing in its place.
+     */
+    @Test
+    void a_source_published_whole_whose_end_is_not_stored_is_not_said_unpublished() {
+        EndingType refused = new EndingType(true);
+        refused.unfinished = NEXT;
+        TenantContext.callAsSystem(() -> exec.executeChunk(run, refused, endpoint, ConnectorCursor.empty(), null));
+        assertThat(persistedCursor()).as("refused: what the type leaves").isNotNull();
+        EndingType published = new EndingType(false);
+        published.whole = true;
+        published.unfinished = NEXT;
+
+        failingToStoreAPosition(2, _ -> assertThat(TenantContext.callAsSystem(
+            () -> exec.executeChunk(run, published, endpoint, ConnectorCursor.empty(), null))).isInstanceOf(ChunkResult.Failure.class));
+
+        assertThat(persistedCursor()).isNull();
     }
 
     /** {@code work} while the first {@code times} writes of the endpoint's position fail; it is given how many were asked. */

@@ -16,6 +16,10 @@ public final class EventPatterns {
     /** The hub's own event, written by one of its parts for another ({@link RowEventGate#ROW_LEFT}): no pattern reaches it. */
     public static final String INTERNAL = "hub.row.left";
 
+    /** A Workflow's entries, {@code workflow.entered.<workflow>.<entry>}, and its undeclared states, {@code workflow.undeclared.<workflow>}. */
+    public static final String ENTERED_PREFIX = "workflow.entered.";
+    public static final String UNDECLARED_PREFIX = "workflow.undeclared.";
+
     private EventPatterns() {}
 
     public static boolean matches(String pattern, String eventType) {

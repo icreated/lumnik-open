@@ -4,8 +4,8 @@ import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.mapping.writer.RunMutations;
 import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -57,7 +57,7 @@ class GoneRowResolutionIT {
 
   @AfterEach
   void clean() {
-    registry.remove("Gone2857");
+    SharedEntities.remove("Gone2857");
     for (String table : List.of(ERP, CRM)) sql("DROP TABLE IF EXISTS connector." + table);
     sql("DELETE FROM core.entity_assertion WHERE entity_type = '" + TYPE + "'");
     sql("DELETE FROM core.entity_identity WHERE entity_type = '" + TYPE + "'");
@@ -320,7 +320,7 @@ class GoneRowResolutionIT {
     yaml.append("resolution:\n  identity:\n");
     for (String s : sources) yaml.append("    ").append(s).append(": number\n");
     yaml.append("  cascade:\n    - id: email\n      exact: { fields: [email] }\n");
-    registry.put(new EntityManifestParser().parse(yaml.toString()), null);
+    SharedEntities.store(yaml.toString(), null);
   }
 
   /** A run that reads {@code table}'s file, the {@code (no, email)} pairs given: rows gone are removed, new ones inserted. */

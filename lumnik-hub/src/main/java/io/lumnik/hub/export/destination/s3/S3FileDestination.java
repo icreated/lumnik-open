@@ -58,16 +58,30 @@ public class S3FileDestination implements FileDestination {
         if (state != State.OPEN)
             throw new IllegalStateException("commit() requires an open, uncommitted destination: state=" + state);
         stream.close();
-        S3UploadStream.Published published;
         try {
-            published = stream.finish();
+            return committed(stream.finish());
         } catch (RuntimeException e) {
+            boolean unread = false;
+            if (stream.asked() && mayBeThere(e)) {
+                try {
+                    Optional<S3UploadStream.Published> mine = stream.mine();
+                    if (mine.isPresent()) {
+                        LOG.infof("S3 destination: s3://%s/%s is this run's own, the store's answer was lost (%s): delivered",
+                            bucket, key, S3Failure.describe(e));
+                        return committed(mine.get());
+                    }
+                } catch (RuntimeException notGivenBack) {
+                    unread = true;
+                }
+            }
             state = State.ABORTED;
             stream.abortUpload();
             if (isCollision(e)) {
                 throw new FileDestinationCollisionException(
-                    "S3 destination: s3://" + bucket + "/" + key + " already exists — refusing to overwrite"
-                        + " a previously delivered artifact (" + S3Failure.describe(e) + ")", e);
+                    "S3 destination: s3://" + bucket + "/" + key + " already exists — " + (unread
+                        ? "it may be this run's own file, whose answer was lost: the store does not give it back to tell."
+                            + " Look at it before you send it again"
+                        : "refusing to overwrite a previously delivered artifact") + " (" + S3Failure.describe(e) + ")", e);
             }
             // A 409 ConditionalRequestConflict lands here too: a concurrent conditional write is in
             // flight, nothing is delivered yet, so it is an ordinary failure, not a collision.
@@ -75,8 +89,20 @@ public class S3FileDestination implements FileDestination {
                 "S3 destination: publishing s3://" + bucket + "/" + key + " failed ("
                     + S3Failure.describe(e) + uploadIdSuffix() + ")", e);
         }
+    }
+
+    private PublishedArtifact committed(S3UploadStream.Published published) {
         state = State.COMMITTED;
         return new PublishedArtifact("s3", "s3://" + bucket + "/" + key, published.versionId(), published.etag());
+    }
+
+    /**
+     * Whether the object may be under the key after {@code e} all the same (#2898): one is there, no answer came, or the
+     * upload the client completes again by itself is no longer known to the store, which completed it ({@code 404 NoSuchUpload}).
+     */
+    private static boolean mayBeThere(RuntimeException e) {
+        return isCollision(e) || S3UploadStream.fault(e) == FileDestinationException.Fault.UNREACHABLE
+            || e instanceof AwsServiceException ase && ase.statusCode() == 404;
     }
 
     /** {@code 412 PreconditionFailed} is the store refusing {@code If-None-Match: *} because the

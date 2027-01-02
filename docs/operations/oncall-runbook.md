@@ -26,9 +26,11 @@ $ ./deploy/selfhost/health.sh
             "name": "Database connections health check",
             "status": "UP",
             "data": {
+                "ask": "UP",
                 "readonly": "UP",
                 "<default>": "UP",
-                "admin": "UP"
+                "admin": "UP",
+                "tenancy": "UP"
             }
         }
     ]

@@ -61,7 +61,7 @@ class BodyLinkPaginationStrategyTest {
         RestRequest signed = RestRequest.get("http://api/v1/items").withCredentialQuery("apikey", "KEY12345");
         RestResponse page = SecretRedactor.withoutEchoedCredentials(RestResponse.of(200, Map.of(),
             "<r><next>http://api/v1/items?page=2&amp;apikey=KEY12345</next><results/></r>"), signed, () -> true);
-        RestRequest next = strategy().next(new XmlRestBodyParser("$.results").reparse(page), RestRequest.get("http://api/v1/items"));
+        RestRequest next = strategy().next(new XmlRestBodyParser("$.results", List.of()).reparse(page), RestRequest.get("http://api/v1/items"));
         assertEquals("http://api/v1/items?page=2", next.url());
     }
 

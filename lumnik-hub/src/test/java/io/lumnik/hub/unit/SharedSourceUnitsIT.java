@@ -1,7 +1,6 @@
 package io.lumnik.hub.unit;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.common.sql.Jdbc;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.EntitySchemaBuilder;
 import io.lumnik.hub.ask.SchemaCardStore;
@@ -9,6 +8,7 @@ import io.lumnik.hub.metric.MetricCompiler;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -91,8 +91,8 @@ class SharedSourceUnitsIT {
     @Test
     void aTenantsMetricReadsASharedEntitysWordAsWritten() {
         apply(1L, "/api/metrics/apply", metric("ss_kilos", "kilos: { sum: weight, unit: kg }", false)).statusCode(200);
-        BigDecimal kilos = Jdbc.queryOne(adminDs, "SharedSourceUnitsIT.kilos", "SELECT kilos FROM "
-            + MetricCompiler.viewName("ss_kilos"), ps -> {}, rs -> rs.getBigDecimal(1)).orElseThrow();
+        BigDecimal kilos = TenantReads.query(adminDs, 1, "SharedSourceUnitsIT.kilos", "SELECT kilos FROM "
+            + MetricCompiler.viewName("ss_kilos"), ps -> {}, rs -> rs.getBigDecimal(1)).getFirst();
         assertThat(kilos).isEqualByComparingTo("8");
     }
 

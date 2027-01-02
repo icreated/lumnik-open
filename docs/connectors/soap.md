@@ -165,12 +165,13 @@ you set.
 
 | Set | The loop continues |
 |---|---|
-| `last_page_path` | only while the flag reads explicitly `false` |
-| else `has_more_path` | only while the flag reads explicitly `true` |
+| `last_page_path` | only while the flag reads `false` or `0` |
+| else `has_more_path` | only while the flag reads `true` or `1` |
 | neither | until a page comes back shorter than `page_size` |
 
-A missing, null or unreadable flag **stops** the loop. `"true"`/`"false"` strings are read as
-booleans.
+- **No flag in the answer, or an empty one:** the loop stops.
+- **Any other value**, such as `Y` or `N`: the run fails and names the key. Set neither path, and the
+  loop stops on the short page.
 
 The quickstart uses `last_page_path`; here are the other two, plus a single-element last page:
 
@@ -302,6 +303,9 @@ Each refusal names the key at fault, e.g. `spec.endpoints[0].pagination.page_siz
 Run 1 reads the 2 400 rows. Run 2 reads only the rows changed since the mark, and upserts them on
 their key: the table stays at 2 400 rows.
 
+**Nothing changed since the last run?** The service answers its list with no row in it. The run is
+`Completed`, `IN 0`: see [an empty list](rest.md#an-empty-list-in-xml).
+
 !!! warning "Know this before you promise a customer an incremental SOAP feed"
     The mark goes in the URL query string, not in the body: there is no `{{watermark}}`
     placeholder. The request reads `POST /siebel/start.swe?updated_since=…`.
@@ -376,9 +380,10 @@ run per endpoint, as the [stop-signals connector](#where-the-querypage-loop-stop
 | Run fails instantly with `unresolved secret/env placeholder` | the name is not in `lm secret` | `lm secret set NAME` |
 | Run fails on HTTP 500 with no retry | a `<soap:Fault>` is never retried | read the `faultstring` in the `sample` of `lm source rest test <connector> -o json`; fix the request or the permission it needs |
 | `I/O error` on a service that should answer a Fault, five POSTs per run in its log | the service resets its HTTP/2 stream after the answer | set `http_version: "1.1"` in the connector |
-| Run failed on `pagination.response_path reads nothing on the first page` | `response_path` does not match the answer | write the path **without** namespace prefixes; `lm source rest test` shows the same message as its verdict |
+| Run failed on `pagination.response_path reads nothing on the first page` | `response_path` does not match the answer | write the path **without** namespace prefixes; `lm source rest test` shows the same message as its verdict. It fails only when nothing is new? See [an empty list](rest.md#an-empty-list-in-xml) |
 | A run reads one row fewer than the source holds | an intermediate segment of `response_path` repeats in the answer | the last page holding a single element is where the loss shows; compare the row count with the source's |
-| Pagination stops after one page | the flag is missing, null or unreadable, which stops the loop | check `last_page_path` / `has_more_path` against the real answer, or set neither and rely on the short page |
+| Run failed on `pagination.last_page_path must read true, false, 1 or 0` | the flag holds another value, such as `N` | check the path. If the service writes its flag so, remove the key and rely on the short page |
+| Pagination stops after one page | the flag is missing or empty, which stops the loop | check `last_page_path` / `has_more_path` against the real answer, or set neither and rely on the short page |
 
 ## See also
 

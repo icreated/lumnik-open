@@ -528,7 +528,7 @@ public class MetricMaterializer {
      * {@code lm metric get} shows, so it is in words ({@link Jdbc#forReader}, #2464); the log keeps the code label.
      */
     private MaterializeOutcome ended(Due due, MaterializeOutcome outcome, String detail, Throwable cause) {
-        refreshes.ended(due.tenant(), due.metric(), due.requestSeq(), outcome,
+        refreshes.ended(due.tenant(), due.metric(), due.requestSeq(), due.definitionVersion(), outcome,
             detail != null ? Jdbc.forReader(detail) : outcome.errorWithoutDetail());
         String name = outcome.name().toLowerCase(Locale.ROOT);
         if (detail == null) LOG.infof("metric %s tenant %d: %s", due.metric(), due.tenant(), name);

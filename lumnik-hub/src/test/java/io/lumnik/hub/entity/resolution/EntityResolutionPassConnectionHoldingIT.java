@@ -5,11 +5,12 @@ import io.agroal.api.AgroalDataSourceMetrics;
 import io.agroal.api.AgroalPoolInterceptor;
 import io.agroal.api.configuration.AgroalDataSourceConfiguration;
 import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -82,7 +83,12 @@ class EntityResolutionPassConnectionHoldingIT {
           + "\"CUSTOMER_ID\" text, \"EMAIL_COL\" text)");
       st.execute("DELETE FROM core.entity_identity WHERE entity_type = '" + ENTITY_TYPE + "'");
     }
-    registry.put(new EntityManifestParser().parse(MANIFEST), null);
+    SharedEntities.store(MANIFEST, null);
+  }
+
+  @AfterEach
+  void removeEntities() {
+    SharedEntities.remove(ENTITY_TYPE);
   }
 
   @Test

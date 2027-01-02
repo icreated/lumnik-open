@@ -5,13 +5,13 @@ import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.extraction.spi.ask.AskResult;
 import io.lumnik.hub.ask.AskToSqlAgent;
 import io.lumnik.hub.ask.EntitySchemaBuilder;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.export.EntitySnapshotStreamer;
 import io.lumnik.hub.export.ExportManifest;
 import io.lumnik.hub.export.SnapshotShape;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
@@ -20,7 +20,6 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -54,11 +53,9 @@ import static org.hamcrest.Matchers.nullValue;
  * text as soon as one source is text: a written date is not guessed.
  *
  * <p>Sources: {@code t_ty_erp} plays the ERP (timestamps), {@code t_ty_csv} the parsed CSV (dates),
- * with one column left as the CSV wrote it. {@code ReadonlyTransactionsProfile}: a view reads in UTC by a
- * {@code SET LOCAL} (#1304), which needs the readonly datasource's transaction, as in production.
+ * with one column left as the CSV wrote it.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class EntityTypedColumnsIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;
@@ -362,9 +359,9 @@ class EntityTypedColumnsIT {
             """)
         .post("/api/entities/apply").then().statusCode(200);
 
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement()) {
       assertThat(EntityViewCompiler.viewColumnTypes(c, "TyShip")).containsEntry("shipped", "date");
-      st.execute("SET TimeZone = 'UTC'");
+      st.execute("SET LOCAL TimeZone = 'UTC'");
       try (ResultSet rs = st.executeQuery("SELECT shipped::text, \"_canonical_key\" FROM connector.v_tyship ORDER BY shipped")) {
         assertThat(rs.next()).isTrue();
         assertThat(rs.getString(1)).isEqualTo("2026-07-02");

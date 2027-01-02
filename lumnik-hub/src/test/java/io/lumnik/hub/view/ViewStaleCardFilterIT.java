@@ -1,11 +1,9 @@
 package io.lumnik.hub.view;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,7 +24,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * companion, {@code = 2.5} would be {@code FALSE} and {@code <= 2.5} would read {@code <= 2}, both losing the 2.5 row.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class ViewStaleCardFilterIT {
 
     @Inject ViewDataReader reader;

@@ -47,11 +47,12 @@ func newNotifyCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "rule %d: %s → %s\n",
 				created.ID, created.EventPattern, created.Recipient)
+			printWarnings(cmd, created.Warnings)
 			return nil
 		},
 	}
 	add.Flags().String("events", "", "event type, or a prefix ending in .* (required)")
-	add.Flags().String("to", "", "recipient email (required)")
+	add.Flags().String("to", "", "one recipient email; add one rule per recipient (required)")
 	add.Flags().String("template", "", "template name (default: event-notification)")
 	_ = add.MarkFlagRequired("events")
 	_ = add.MarkFlagRequired("to")

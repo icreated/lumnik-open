@@ -9,6 +9,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** #1098: a value the question names as a category, a status or a code is an equality, whatever the model wrote. */
 class NamedValuesTest {
 
+    /** #2899: the code is « 50% », not « 50 ». */
+    @Test
+    void aPercentOfTheValueIsNoneOfThePattern() {
+        String sql = "SELECT 1 FROM t WHERE code LIKE '50%'";
+        assertThat(NamedValues.asEqualities(sql, "Combien ont le code 50% ?")).isEqualTo(sql);
+    }
+
     private static final String LISTING = "Donne-moi les références de la catégorie Pompes dont la description contient Badu.";
 
     /** The SQL the 7B wrote for the ticket's question, 3/3. */

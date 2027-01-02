@@ -54,14 +54,7 @@ public class PlatformFlywayRunner {
             LOG.infof("Running Flyway for module '%s' (schema: %s, locations: %s)",
                 manifest.id(), manifest.schema(), locations);
 
-            Flyway flyway = Flyway.configure()
-                .dataSource(dataSource)
-                .schemas(manifest.schema())
-                .locations(locations.toArray(String[]::new))
-                .baselineOnMigrate(false)
-                .outOfOrder(true)        // allow filling gaps left by seed migrations (V4 after V100)
-                .validateOnMigrate(true)
-                .load();
+            Flyway flyway = migration(dataSource, manifest.schema(), locations);
 
             takeOwnV33(manifest.schema(), flyway);
             var result = flyway.migrate();
@@ -71,6 +64,18 @@ public class PlatformFlywayRunner {
         // #2277: a database restored into another PostgreSQL cluster keeps that cluster's transaction ids; renumbered
         // before any consumer reads the outbox.
         clusterMoveRepair.repair();
+    }
+
+    static Flyway migration(javax.sql.DataSource dataSource, String schema, List<String> locations) {
+        return Flyway.configure()
+            .dataSource(dataSource)
+            .schemas(schema)
+            .locations(locations.toArray(String[]::new))
+            .baselineOnMigrate(false)
+            .outOfOrder(true)        // allow filling gaps left by seed migrations (V4 after V100)
+            .validateOnMigrate(true)
+            .callbacks(new OneMigrationAtATime())
+            .load();
     }
 
     /**

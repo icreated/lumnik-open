@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -146,13 +147,13 @@ class EntityPreviousIT {
 
     /** What the view shows of {@code asset}: the latest, the reading before it, and the change. */
     private List<String> pump(String asset) {
-        return Jdbc.queryOne(adminDs, "EntityPreviousIT.view", "SELECT pressure_bar::text, pressure_bar_before::text, "
+        return TenantReads.query(adminDs, 1, "EntityPreviousIT.view", "SELECT pressure_bar::text, pressure_bar_before::text, "
             + "flow_m3h_before::text, (reading_observed_at_before AT TIME ZONE 'UTC')::text, pressure_rise::text, flow_fall::text "
             + "FROM connector.v_pvpump WHERE asset = ?", ps -> ps.setString(1, asset), rs -> {
                 List<String> read = new ArrayList<>();
                 for (int i = 1; i <= 6; i++) read.add(rs.getString(i));
                 return read;
-            }).orElseThrow();
+            }).getFirst();
     }
 
     @Test
@@ -165,8 +166,8 @@ class EntityPreviousIT {
         assertThat(pump("C-5")).as("a window of zero: unknown").containsExactly("4.4", null, null, null, null, null);
         assertThat(pump("C-6")).as("a window past any instant: unknown").containsExactly("4.4", null, null, null, null, null);
         assertThat(pump("C-7")).as("NaN: unknown").containsExactly("4.4", null, null, null, null, null);
-        assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.all", "SELECT count(*) FROM connector.v_pvpump", ps -> {},
-            rs -> rs.getLong(1)).orElseThrow()).as("the whole view reads").isEqualTo(6);
+        assertThat(TenantReads.query(adminDs, 1, "EntityPreviousIT.all", "SELECT count(*) FROM connector.v_pvpump", ps -> {},
+            rs -> rs.getLong(1)).getFirst()).as("the whole view reads").isEqualTo(6);
 
         reading("C-2", "5.9", "140", "14:33");
         reading("C-2", "6.2", "128", "14:38");
@@ -222,8 +223,8 @@ class EntityPreviousIT {
                 previous: "{window_minutes}m"
                 map: { plate: plate, pressure_bar: pressure_bar, observed_at: gauge_observed_at }
             """, 200);
-        assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.mixed", "SELECT pressure_bar_before::text FROM "
-            + "connector.v_pvmixed WHERE plate = '7'", ps -> {}, rs -> rs.getString(1)).orElseThrow()).isEqualTo("3");
+        assertThat(TenantReads.query(adminDs, 1, "EntityPreviousIT.mixed", "SELECT pressure_bar_before::text FROM "
+            + "connector.v_pvmixed WHERE plate = '7'", ps -> {}, rs -> rs.getString(1))).containsExactly("3");
     }
 
     /** #2480: a reading before is read in the column's unit, as the latest is: the source writes kPa, the view holds bar. */
@@ -249,16 +250,16 @@ class EntityPreviousIT {
                 map: { plate: plate, pressure_kpa: pressure_bar, observed_at: gauge_observed_at }
                 units: { pressure_bar: kPa }
             """, 200);
-        assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.kpa", "SELECT pressure_bar::text || ' / ' || "
+        assertThat(TenantReads.query(adminDs, 1, "EntityPreviousIT.kpa", "SELECT pressure_bar::text || ' / ' || "
             + "pressure_bar_before::text FROM connector.v_pvkpa WHERE plate = '7'", ps -> {}, rs -> rs.getString(1))
-            .orElseThrow()).as("340 kPa now, 300 kPa ten minutes before").isEqualTo("3.4 / 3");
+            .getFirst()).as("340 kPa now, 300 kPa ten minutes before").isEqualTo("3.4 / 3");
     }
 
     @Test
     void aWrittenWindowIsEveryRowsOwn() {
         apply(ENTITY.replace("PvPump", "PvPumpLit").replace("\"{window_minutes}m\"", "10m"), 200);
-        assertThat(Jdbc.queryOne(adminDs, "EntityPreviousIT.lit", "SELECT flow_m3h_before::text FROM connector.v_pvpumplit "
-            + "WHERE asset = 'C-4'", ps -> {}, rs -> rs.getString(1)).orElseThrow()).as("14:30 against 14:20").isEqualTo("90");
+        assertThat(TenantReads.query(adminDs, 1, "EntityPreviousIT.lit", "SELECT flow_m3h_before::text FROM connector.v_pvpumplit "
+            + "WHERE asset = 'C-4'", ps -> {}, rs -> rs.getString(1)).getFirst()).as("14:30 against 14:20").isEqualTo("90");
     }
 
     @Test

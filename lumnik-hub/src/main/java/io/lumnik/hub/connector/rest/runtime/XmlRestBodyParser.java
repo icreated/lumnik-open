@@ -11,6 +11,7 @@ import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.DottedPath;
 import io.lumnik.hub.connector.rest.soap.XmlBodyParser;
 import java.io.StringReader;
+import java.util.Collection;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -24,6 +25,7 @@ import javax.xml.stream.XMLStreamReader;
  *   <li>attributes go under {@code @}, the text beside them under {@code #text}:
  *       {@code <language id="1">Hummingbird</language>} → {@code {"@id":"1","#text":"Hummingbird"}};</li>
  *   <li>a repeated child is a list; the node at {@code response_path} is a list even when it holds one row;</li>
+ *   <li>the element that holds the rows, with none in it, is an empty list ({@link DottedPath#emptyList});</li>
  *   <li>namespace prefixes are dropped: {@code xlink:href} → {@code @href}.</li>
  * </ul>
  * No DTD and no external entity is ever read: a document that declares one is refused. A refusal names the
@@ -32,24 +34,28 @@ import javax.xml.stream.XMLStreamReader;
 public final class XmlRestBodyParser implements BodyParser {
 
     private final String responsePath;
+    private final Collection<String> named;
 
-    public XmlRestBodyParser(String responsePath) {
+    /** @param named the paths the manifest names beside {@code responsePath}: {@link DottedPath#emptyList} */
+    public XmlRestBodyParser(String responsePath, Collection<String> named) {
         this.responsePath = responsePath;
+        this.named = named;
     }
 
     @Override
     public RestResponse reparse(RestResponse raw) {
         ResponseStatusGuard.refuseNonSuccess(raw);   // an error page is never read as rows
-        return raw.withJson(body -> {
+        return raw.withXml(body -> {
+            // An empty answer is an empty page, as with JSON and SOAP: it ends the read, it is not a failure.
+            if (Text.blank(body)) return JsonNodeFactory.instance.objectNode();
             JsonNode tree;
             try {
-                // An empty answer is an empty page, as with JSON and SOAP: it ends the read, it is not a failure.
-                tree = Text.blank(body) ? JsonNodeFactory.instance.objectNode() : read(body);
+                tree = read(body);
             } catch (XMLStreamException unreadable) {
                 throw new ConnectorException("the response is not readable XML (" + raw.contentTypeLabel() + ")");
             }
             if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
-            return tree;
+            return DottedPath.emptyList(tree, responsePath, named);
         });
     }
 

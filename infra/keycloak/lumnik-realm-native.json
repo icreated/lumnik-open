@@ -139,18 +139,19 @@
     "realm": [
       {
         "name": "lm_admin",
-        "description": "lumnik administrator \u2014 full access to all modules"
+        "description": "Entities, processes, secrets, users. Does not include lm_user or lm_integrator"
       },
       {
         "name": "lm_user",
-        "description": "lumnik standard user \u2014 read + write own tenant data"
+        "description": "Reads the data: the app, entities, views, the chat, the inbox"
       },
       {
-        "name": "lm_integrator"
+        "name": "lm_integrator",
+        "description": "Runs lm: connectors, runs, views, apps, exports"
       },
       {
         "name": "lm_superadmin",
-        "description": "Platform superadmin - tenant list + impersonation (wildcard)"
+        "description": "Operates the hub: every tenant"
       }
     ]
   },

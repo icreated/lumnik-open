@@ -41,7 +41,7 @@ class XmlBodyParserTest {
     void a_body_that_is_not_xml_is_refused_by_its_content_type() {
         RestResponse html = new RestResponse(200, Map.of("Content-Type", List.of("text/html")), "<html><p>login", null);
 
-        assertThatThrownBy(() -> new XmlBodyParser("$.Body.Out").reparse(html))
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body.Out", List.of()).reparse(html))
             .isInstanceOf(ConnectorException.class)
             .hasMessage("SOAP response is not valid XML (Content-Type text/html)")
             .hasNoCause();
@@ -49,7 +49,7 @@ class XmlBodyParserTest {
 
     @Test
     void strips_namespace_prefixes_so_jsonpath_is_clean() {
-        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer").reparse(raw(TWO)).json();
+        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer", List.of()).reparse(raw(TWO)).json();
         // soap:Body -> Body (the prefix is gone)
         assertThat(tree.has("Body")).isTrue();
         assertThat(tree.get("Body").has("Out")).isTrue();
@@ -57,14 +57,14 @@ class XmlBodyParserTest {
 
     @Test
     void many_elements_stay_a_list() {
-        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer").reparse(raw(TWO)).json();
+        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer", List.of()).reparse(raw(TWO)).json();
         assertThat(tree.at("/Body/Out/ListOfCustomer/Customer").isArray()).isTrue();
         assertThat(tree.at("/Body/Out/ListOfCustomer/Customer")).hasSize(2);
     }
 
     @Test
     void single_element_is_forced_to_a_list() {
-        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer").reparse(raw(ONE)).json();
+        JsonNode tree = new XmlBodyParser("$.Body.Out.ListOfCustomer.Customer", List.of()).reparse(raw(ONE)).json();
         // Without the force-list, one <Customer> deserializes to an object and the row is silently dropped.
         assertThat(tree.at("/Body/Out/ListOfCustomer/Customer").isArray()).isTrue();
         assertThat(tree.at("/Body/Out/ListOfCustomer/Customer")).hasSize(1);
@@ -83,7 +83,7 @@ class XmlBodyParserTest {
         // PINS the v1 boundary: forceList only coerces the TERMINAL segment. Here the intermediate
         // wrapper <Out> repeats, so $.Body.Out is an array mid-walk; the walk returns early and the
         // terminal <Customer> is left untouched. A future change to walk arrays must be deliberate.
-        JsonNode tree = new XmlBodyParser("$.Body.Out.Customer").reparse(raw(REPEATED_WRAPPER)).json();
+        JsonNode tree = new XmlBodyParser("$.Body.Out.Customer", List.of()).reparse(raw(REPEATED_WRAPPER)).json();
         // The intermediate segment is the array (the repeated <Out>) — not the terminal <Customer>.
         assertThat(tree.at("/Body/Out").isArray()).isTrue();
         // Each <Out>'s <Customer> stays an object: the terminal force-list did NOT happen.
@@ -93,13 +93,13 @@ class XmlBodyParserTest {
 
     @Test
     void malformed_xml_raises_a_connector_exception() {
-        assertThatThrownBy(() -> new XmlBodyParser("$.Body").reparse(raw("<not-closed>")))
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body", List.of()).reparse(raw("<not-closed>")))
             .isInstanceOf(ConnectorException.class);
     }
 
     @Test
     void blank_body_yields_an_empty_object_tree() {
-        JsonNode tree = new XmlBodyParser("$.Body").reparse(raw("")).json();
+        JsonNode tree = new XmlBodyParser("$.Body", List.of()).reparse(raw("")).json();
         assertThat(tree.isObject()).isTrue();
         assertThat(tree).isEmpty();
     }
@@ -108,7 +108,7 @@ class XmlBodyParserTest {
     void non_2xx_response_raises_transient_failure_exception() {
         // A 503 with an HTML body (infra error) must surface as transient, not a permanent parse failure.
         RestResponse resp = new RestResponse(503, Map.of(), "<html>Service Unavailable</html>", null);
-        assertThatThrownBy(() -> new XmlBodyParser("$.Body").reparse(resp))
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body", List.of()).reparse(resp))
             .isInstanceOf(TransientFailureException.class);
     }
 
@@ -121,7 +121,7 @@ class XmlBodyParserTest {
             + "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">"
             + "<soap:Body><Out><Data>&xxe;</Data></Out></soap:Body></soap:Envelope>";
         RestResponse resp = new RestResponse(200, Map.of(), xxe, null);
-        assertThatThrownBy(() -> new XmlBodyParser("$.Body.Out.Data").reparse(resp))
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body.Out.Data", List.of()).reparse(resp))
             .isInstanceOf(ConnectorException.class);
     }
 
@@ -130,7 +130,7 @@ class XmlBodyParserTest {
         // 401/403/404 are misconfigurations — RetryExecutor does not retry them, so we must not
         // mark them retryable either (would cause endless chunk-level retries vs a fast DLQ).
         RestResponse resp = new RestResponse(404, Map.of(), "<html>Not Found</html>", null);
-        assertThatThrownBy(() -> new XmlBodyParser("$.Body").reparse(resp))
+        assertThatThrownBy(() -> new XmlBodyParser("$.Body", List.of()).reparse(resp))
             .isInstanceOf(ConnectorException.class)
             .isNotInstanceOf(TransientFailureException.class);
     }

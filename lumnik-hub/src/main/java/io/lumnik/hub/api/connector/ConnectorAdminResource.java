@@ -33,6 +33,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.RequireUser;
 import io.lumnik.hub.validator.common.CronField;
+import io.lumnik.hub.validator.csv.CsvFileConnectorValidator;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.panache.common.Sort;
 import jakarta.inject.Inject;
@@ -126,6 +127,7 @@ public class ConnectorAdminResource {
     if (bad == null) bad = refuseBadSchedule(req.schedule());
     if (bad == null) bad = refuseBadWindow(req.window());
     if (bad == null) bad = refuseBadTags(req.tags());
+    if (bad == null) bad = refuseUnwritableTable(req.typeId(), req.name());
     if (bad == null) bad = refuseTakenName(tenant, req.name(),
         " — to update it, add that id to the file you apply");
     if (bad != null) return bad;
@@ -431,6 +433,12 @@ public class ConnectorAdminResource {
    */
   private Response refuseBadTags(List<String> tags) {
     return ScopeGrants.namesProblem(tags).map(ApiErrors::badRequest).orElse(null);   // no tags is legal
+  }
+
+  /** #2893: the table a csv connector writes is named after it, as the manifest door judges it. */
+  private static Response refuseUnwritableTable(String typeId, String name) {
+    if (!CSV_FILE.equals(typeId)) return null;
+    return CsvFileConnectorValidator.tableProblem(name).map(why -> ApiErrors.badRequest("name: " + why)).orElse(null);
   }
 
   @POST

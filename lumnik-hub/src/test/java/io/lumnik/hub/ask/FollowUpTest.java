@@ -208,12 +208,83 @@ class FollowUpTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
         "Et seulement celles de la catégorie Pompes ?",
-        "Et aussi PENTAIR ?",
         "Et à Paris ?",
+        "Et aussi PENTAIR en stock ?",
         "And PENTAIR and HAWARD?",
     })
     void anything_more_than_a_bare_value_goes_to_the_model(String question) {
         assertThat(FollowUp.resolve(BADU, question, prompt -> FollowUp.UNRESOLVED)).isEmpty();
+    }
+
+    // --- #2899: "aussi" adds a value, it never replaces one ------------------------------------------------
+
+    /** The 7B replaced Lyon nine times out of ten, with the rule in its prompt. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Combien de clients à Lyon ?                 | Et à Paris aussi ?           | Combien de clients à Lyon ou Paris ?",
+        "Combien de clients à Lyon ?                 | Et aussi à Paris ?           | Combien de clients à Lyon ou Paris ?",
+        "Combien de clients à Lyon ?                 | À Paris également ?          | Combien de clients à Lyon ou Paris ?",
+        "How many customers in Lyon?                 | And in Paris as well?        | How many customers in Lyon or Paris?",
+        "How many customers in Lyon?                 | also Paris                   | How many customers in Lyon or Paris?",
+        "Quel est le statut de C001 ?                | Et C002 aussi ?              | Quel est le statut de C001 ou C002 ?",
+        "Combien de commandes en 2025 ?              | Et en 2026 aussi ?           | Combien de commandes en 2025 ou 2026 ?",
+        "dont la description contient « Badu »       | Et « Hayward Pool » aussi ?  | dont la description contient \"Badu\" ou \"Hayward Pool\"",
+        "dont la description contient « Badu »       | Et HAWARD aussi ?            | dont la description contient \"Badu\" ou \"HAWARD\"",
+    })
+    void also_keeps_the_old_value_beside_the_new_one_without_the_model(String previous, String question, String understood) {
+        assertThat(resolve(previous, question)).contains(understood);
+    }
+
+    /** A value of another kind, or a name whose first word may be an article: what the code would write is another question. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Combien de commandes pour Nivea ?  | Et L'Oréal aussi ?",
+        "Combien de commandes pour Nivea ?  | Et D'Angelo aussi ?",
+        "Combien de commandes pour Nivea ?  | Et pour O'Brien aussi ?",
+        "Combien de clients à Lyon ?        | Et à la Rochelle aussi ?",
+        "Combien de clients à Lyon ?        | Et au Havre aussi ?",
+        "Combien de commandes en 2025 ?     | Et à Paris aussi ?",
+        "Top 10 des clients ?               | Et à Paris aussi ?",
+        "Combien de clients GOLD ?          | Et à Paris aussi ?",
+        "Combien de clients à Lyon ?        | Et GOLD aussi ?",
+        "Combien de clients de Lyon ?       | Et en 2025 aussi ?",
+        "Combien de commandes de 2025 ?     | Et SO-000004 aussi ?",
+        "How many customers in Lyon?        | And for Paris too?",
+        "Combien de commandes en 2025 dont la description contient badu ? | Et HAWARD aussi ?",
+        "Combien de clients GOLD dont la description contient badu ?      | Et HAWARD aussi ?",
+        "Combien de commandes de 2025 ?     | Et de C001 aussi ?",
+    })
+    void also_with_a_value_of_another_kind_goes_to_the_model(String previous, String question) {
+        assertThat(modelAsked(previous, question)).isTrue();
+    }
+
+    /** More than one value, or more words than the value: the model writes it, and may lose none. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Combien de clients GOLD à Lyon ?  | Et à Paris aussi ?           | Combien de clients GOLD à Paris ?",
+        "Combien de clients GOLD à Lyon ?  | Et à Paris aussi ?           | Combien de clients à Lyon ou Paris ?",
+        "Combien de clients à Lyon ?       | Et ceux de Paris aussi ?     | Combien de clients à Paris aussi ?",
+        "Combien de clients à Lyon ?       | et à paris aussi ?           | Combien de clients à paris ?",
+        "Combien de clients à Lyon ?       | Et à Paris aussi, non ?      | Et à Paris aussi, non ?",
+        "How many GOLD customers in Lyon?  | also in Paris                | Also in Paris?",
+        "Combien de clients GOLD à Lyon ?  | À Paris aussi                | À Paris aussi ?",
+        "dont la description contient badu | et haward aussi ?            | dont la description contient haward",
+    })
+    void also_with_an_old_value_lost_is_refused(String previous, String question, String written) {
+        assertThat(FollowUp.resolve(previous, question, prompt -> written)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Combien de clients GOLD à Lyon ?  | Et à Paris aussi ?                       | Combien de clients GOLD à Lyon ou Paris ?",
+        "Combien de clients à Lyon ?       | Et les fournisseurs aussi ?              | Combien de fournisseurs à Lyon ?",
+        "dont la description contient badu | et haward aussi ?                        | dont la description contient badu ou haward",
+        "Combien de clients à Lyon ?       | Quels articles sont aussi vendus en lot ? | Quels articles sont aussi vendus en lot ?",
+        "How many customers in Lyon?       | which orders are too late                | Which orders are too late?",
+        "How many customers in Lyon?       | Also, how many orders are late?          | Also, how many orders are late?",
+    })
+    void also_with_every_old_value_kept_is_accepted(String previous, String question, String written) {
+        assertThat(FollowUp.resolve(previous, question, prompt -> written)).contains(written);
     }
 
     /** Two values and no text searched: the code has nothing to swap, the model writes it and must not pile up. */
@@ -263,7 +334,7 @@ class FollowUpTest {
 
     /** A bare word may be no value at all. A closed list of them is never swapped in: the model resolves those. */
     @ParameterizedTest
-    @CsvSource({"et alors ?", "et pourquoi ?", "and then?", "Et ensuite ?", "et après ?", "Et maintenant ?", "and why?",
+    @CsvSource({"et également ?", "and too?", "et alors ?", "et pourquoi ?", "and then?", "Et ensuite ?", "et après ?", "Et maintenant ?", "and why?",
                 "and how?", "et comment ?"})
     void a_word_of_conversation_is_never_the_searched_text(String question) {
         assertThat(modelAsked("Donne-moi les références dont la description contient badu.", question))

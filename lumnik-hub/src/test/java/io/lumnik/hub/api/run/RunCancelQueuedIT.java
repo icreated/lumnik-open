@@ -136,7 +136,7 @@ class RunCancelQueuedIT {
                 }
                 holder.commit();
 
-                answer(cancel).then().statusCode(409).body("error", equalTo("run " + run + " is not in flight on this hub"));
+                answer(cancel).then().statusCode(409).body("error", equalTo("no hub is running run " + run + ": it is marked Failed within a minute"));
             } finally {
                 try {
                     holder.rollback();

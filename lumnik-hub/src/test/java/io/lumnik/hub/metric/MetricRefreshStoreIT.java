@@ -26,6 +26,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -247,16 +248,16 @@ class MetricRefreshStoreIT {
         request(5L, "run");
         long old = seq(5L);
         request(5L, "run"); // a newer event while the build ran
-        store.ended(5L, METRIC, old, MaterializeOutcome.PUBLISHED, null);
+        store.ended(5L, METRIC, old, 1, MaterializeOutcome.PUBLISHED, null);
         assertThat(count("core.metric_refresh")).as("the newer request survives").isEqualTo(1);
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.SUPERSEDED, null);
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.SUPERSEDED, null);
         assertThat(count("core.metric_refresh")).isZero();
     }
 
     @Test
     void ddl_preempted_is_due_in_30s_without_counting() {
         request(5L, "run");
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.DDL_PREEMPTED, null);
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.DDL_PREEMPTED, null);
         assertThat(row(5L, "attempts")).isEqualTo("0");
         assertThat(row(5L, "last_error")).isNull();
         assertThat(secondsAhead(5L)).isCloseTo(30.0, offset(5.0));
@@ -266,16 +267,16 @@ class MetricRefreshStoreIT {
     @Test
     void timeout_backs_off_1m_then_2m_capped_at_1h() {
         request(5L, "run");
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.TIMEOUT, "timeout");
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.TIMEOUT, "timeout");
         assertThat(row(5L, "attempts")).isEqualTo("1");
         assertThat(row(5L, "last_error")).isEqualTo("timeout");
         assertThat(secondsAhead(5L)).isCloseTo(60.0, offset(5.0));
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.ERROR, "XX000");
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.ERROR, "XX000");
         assertThat(row(5L, "attempts")).isEqualTo("2");
         assertThat(row(5L, "last_error")).isEqualTo("XX000");
         assertThat(secondsAhead(5L)).isCloseTo(120.0, offset(5.0));
         sql("UPDATE core.metric_refresh SET attempts = 20 WHERE metric = '" + METRIC + "'");
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.ERROR, "XX000");
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.ERROR, "XX000");
         assertThat(secondsAhead(5L)).isCloseTo(3600.0, offset(5.0));
     }
 
@@ -288,7 +289,7 @@ class MetricRefreshStoreIT {
     void the_backoff_stays_capped_at_1h_however_many_attempts(int attempts) {
         request(5L, "run");
         sql("UPDATE core.metric_refresh SET attempts = " + attempts + " WHERE metric = '" + METRIC + "'");
-        store.ended(5L, METRIC, seq(5L), MaterializeOutcome.ERROR, "XX000");
+        store.ended(5L, METRIC, seq(5L), 1, MaterializeOutcome.ERROR, "XX000");
         assertThat(row(5L, "attempts")).isEqualTo(String.valueOf(attempts + 1));
         assertThat(secondsAhead(5L)).isCloseTo(3600.0, offset(5.0));
     }
@@ -298,8 +299,36 @@ class MetricRefreshStoreIT {
         request(5L, "run");
         long old = seq(5L);
         request(5L, "run");
-        store.ended(5L, METRIC, old, MaterializeOutcome.ERROR, "XX000");
+        store.ended(5L, METRIC, old, 1, MaterializeOutcome.ERROR, "XX000");
         assertThat(row(5L, "attempts")).isEqualTo("0");
+        assertThat(dueFor(5L)).hasSize(1);
+    }
+
+    /** #2897: a run asked again while the build ran out of time. The metric is as heavy for it, and it waits too. */
+    @Test
+    void a_late_timeout_holds_back_what_a_run_asked_meanwhile() {
+        request(5L, "run");
+        long building = seq(5L);
+        request(5L, "run");
+        long asked = seq(5L);
+
+        store.ended(5L, METRIC, building, 1, MaterializeOutcome.TIMEOUT, "timeout");
+
+        assertThat(dueFor(5L)).isEmpty();
+        assertThat(seq(5L)).as("the newer request keeps its token").isEqualTo(asked);
+    }
+
+    /** Another definition may be light, and what an apply or a purge asks is not a run's. */
+    @ParameterizedTest
+    @CsvSource({"run, 2", "apply, 1", "purge, 1"})
+    void a_late_timeout_holds_back_nothing_else(String reason, int definitionVersion) {
+        request(5L, "run");
+        long building = seq(5L);
+        request(5L, reason);
+        sql("UPDATE core.metric_refresh SET definition_version = " + definitionVersion + " WHERE tenant_id = 5 AND metric = '" + METRIC + "'");
+
+        store.ended(5L, METRIC, building, 1, MaterializeOutcome.TIMEOUT, "timeout");
+
         assertThat(dueFor(5L)).hasSize(1);
     }
 

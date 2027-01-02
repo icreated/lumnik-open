@@ -22,6 +22,7 @@ import io.lumnik.hub.metric.PeriodColumns.Role;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.sql.TemporalText;
+import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.unit.UnitSql;
 import io.lumnik.hub.unit.UnitWarnings.Converted;
 import io.lumnik.hub.view.ColumnKind;
@@ -177,7 +178,7 @@ public final class MetricCompiler {
         List<String> statements = new ArrayList<>(List.of("CREATE VIEW " + view + " WITH (security_invoker = true) AS "
             + "SELECT " + String.join(", ", columns) + " FROM core.metric_point p JOIN core.metric_generation g "
             + "ON g.id = p.generation_id AND g.tenant_id = p.tenant_id WHERE g.metric = " + quoteLiteral(m.name())
-            + " AND g.definition_version = " + version + " AND g.current"));
+            + " AND g.definition_version = " + version + " AND g.current AND g." + TenantRlsScope.OWN_ROWS));
         statements.addAll(EntityViewCompiler.grantStatements(view, GRANT_TAG));
         return List.copyOf(statements);
     }

@@ -2,10 +2,13 @@ package io.lumnik.hub.connector.rest.soap;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
+import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.Map;
 
@@ -84,6 +87,46 @@ class SoapPaginationStrategyTest {
         SoapPaginationStrategy s2 = strat();
         s2.first(cfg(), null);
         assertThat(s2.next(new RestResponse(200, Map.of(), "", M.readTree(last)), null)).isNull();
+    }
+
+    private static RestResponse flagged(String name, String value) throws Exception {
+        return new RestResponse(200, Map.of(), "", M.readTree("{\"Body\":{\"Out\":{\"" + name + "\":" + value + "}}}"));
+    }
+
+    private SoapPaginationStrategy moreRecords() {
+        return new SoapPaginationStrategy(Map.of("kind", "soap", "page_size", "2", "has_more_path", "$.Body.Out.More",
+            "response_path", "$.Body.Out.Customer"));
+    }
+
+    /** #2887: XML Schema writes a boolean as 1 or 0 too. 0 was read as the last page: a third of the rows, Completed. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"\"0\"|true", "\"1\"|false", "0|true", "1|false", "\" 0 \"|true", "\"FALSE\"|true", "\"True\"|false",
+        "\"\"|false", "null|false"})
+    void a_flag_is_read_in_every_spelling_of_xml_schema(String value, boolean anotherPage) throws Exception {
+        SoapPaginationStrategy last = strat();
+        last.first(cfg(), null);
+        assertThat(last.next(flagged("LastPage", value), null) != null).as("last_page_path").isEqualTo(anotherPage);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"\"1\"|true", "\"0\"|false", "\"true\"|true", "\"false\"|false", "\"\"|false"})
+    void has_more_path_reads_the_same_spellings(String value, boolean anotherPage) throws Exception {
+        SoapPaginationStrategy more = moreRecords();
+        more.first(cfg(), null);
+        assertThat(more.next(flagged("More", value), null) != null).isEqualTo(anotherPage);
+    }
+
+    /** Any other value says nothing of the pages that follow: the run fails, and names the key, never the value. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"\"N\"|a string", "\"Y\"|a string", "\"2\"|a string", "7|a number", "{\"a\":\"N\"}|an object"})
+    void a_flag_that_is_no_boolean_is_refused(String value, String type) throws Exception {
+        SoapPaginationStrategy last = strat();
+        last.first(cfg(), null);
+        assertThatThrownBy(() -> last.next(flagged("LastPage", value), null)).isInstanceOf(ConnectorException.class)
+            .hasMessage("pagination.last_page_path must read true, false, 1 or 0: it reads " + type + " that is none of them");
+        SoapPaginationStrategy more = moreRecords();
+        more.first(cfg(), null);
+        assertThatThrownBy(() -> more.next(flagged("More", value), null)).hasMessageStartingWith("pagination.has_more_path must read true");
     }
 
     @Test

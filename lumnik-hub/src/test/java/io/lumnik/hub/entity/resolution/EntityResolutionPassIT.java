@@ -1,13 +1,12 @@
 package io.lumnik.hub.entity.resolution;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
-import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.testsupport.LogProbe;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -41,7 +40,6 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 class EntityResolutionPassIT {
 
   @Inject EntityResolutionPass pass;
-  @Inject EntityRegistry registry;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   private static final String ENTITY_TYPE = "resit620";
@@ -103,8 +101,13 @@ class EntityResolutionPassIT {
       st.execute("DELETE FROM core.entity_identity WHERE entity_type IN ('"
           + ENTITY_TYPE + "', '" + ENTITY_TYPE_PROVIDER + "')");
     }
-    registry.put(new EntityManifestParser().parse(MANIFEST), null);
-    registry.put(new EntityManifestParser().parse(MANIFEST_PROVIDER), null);
+    SharedEntities.store(MANIFEST, null);
+    SharedEntities.store(MANIFEST_PROVIDER, null);
+  }
+
+  @AfterEach
+  void removeEntities() {
+    SharedEntities.remove(ENTITY_TYPE, ENTITY_TYPE_PROVIDER);
   }
 
   /** Seeds an already-resolved anchor identity + its matching email fingerprint under a
@@ -465,9 +468,9 @@ class EntityResolutionPassIT {
     // most one identity per source, so this anchor and "flip-1" (same source table) could never
     // legitimately share an entity_id otherwise. One the entity reads, first: a replay releases the
     // identities of any other (#2857).
-    registry.put(new EntityManifestParser().parse(MANIFEST.replace("sources:\n", "sources:\n  - table: " + TABLE_PROVIDER
+    SharedEntities.store(MANIFEST.replace("sources:\n", "sources:\n  - table: " + TABLE_PROVIDER
         + "\n    map:\n      CUSTOMER_ID: customer_id\n      EMAIL_COL: email\n")
-        .replace("identity:\n", "identity:\n    " + TABLE_PROVIDER + ": customer_id\n")), null);
+        .replace("identity:\n", "identity:\n    " + TABLE_PROVIDER + ": customer_id\n"), null);
     insertRow(TABLE_PROVIDER, tenant, null, "anchor-flip", "correct@example.com");
 
     // "flip-1" is first ingested with a throwaway email (no match anywhere — would fresh-mint if

@@ -60,6 +60,7 @@ public class MetricsResource {
 
   /** PostgreSQL's {@code query_canceled}: the read's statement timeout fired, worded as a view render words it. */
   private static final String QUERY_CANCELED = "57014";
+  private static final String NUMERIC_OUT_OF_RANGE = "22003";
   private static final ObjectMapper JSON = Mappers.reading().build();
   /** A materialised metric with no current generation (#2156): asked again after this many seconds. */
   private static final String RETRY_AFTER_S = "60";
@@ -144,6 +145,7 @@ public class MetricsResource {
       // lock resolved its name. Under the lock the view stays, so any other SQLSTATE, like a view without a version, is
       // a 500; so is a version without a definition while the very same row stands (a different row is a race, a 409).
       if (MetricReader.UNDEFINED_TABLE.equals(state)) return changedMeanwhile(tenant, name);
+      if (state != null && state.startsWith("22")) return notComputable(state);
       throw e;
     }
     // Compiled again between the row and the read: the scope and the status were the old version's. Answered as the
@@ -224,6 +226,13 @@ public class MetricsResource {
         || again.get().definitionVersion() != m.definitionVersion()))
       return changedMeanwhile(tenant, name);
     return refusal(again, name).orElseThrow(() -> new IllegalStateException(name + " has no definition v" + version));
+  }
+
+  /** #2897: class 22, a data exception: what the rows hold, never the hub's fault, and the same on every read until they change. */
+  private static Response notComputable(String state) {
+    String why = NUMERIC_OUT_OF_RANGE.equals(state) ? "a figure is too large to compute" : "a value cannot be computed";
+    return ApiErrors.status(422, "the metric has no result over these rows: " + why + " (SQLSTATE " + state
+        + ") — correct the source, then run its connector again").build();
   }
 
   /** {@code 503}: the read's budget ran out, worded as a view render words it. */

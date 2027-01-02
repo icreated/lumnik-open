@@ -88,11 +88,11 @@ public class PagePaginationStrategy implements PaginationStrategy {
             if (total.isPresent() && before.rows() + page.size() >= total.getAsLong()) return null;
         }
         if (hasMorePath != null) {
-            Boolean hm = PaginationSupport.flag(resp.json(), hasMorePath, "has_more_path");
+            Boolean hm = PaginationSupport.flag(resp, hasMorePath, "has_more_path");
             if (!Boolean.TRUE.equals(hm)) return null;
         }
         if (lastPath != null) {
-            Boolean last = PaginationSupport.flag(resp.json(), lastPath, "last_path");
+            Boolean last = PaginationSupport.flag(resp, lastPath, "last_path");
             if (Boolean.TRUE.equals(last)) return null;
         }
         // An empty page ends the read, unless the source counts pages after it (#2834): then it is a hole. A count that is
@@ -105,7 +105,7 @@ public class PagePaginationStrategy implements PaginationStrategy {
     @Override
     public boolean announcesNext(RestResponse resp, PagesRead before) {
         return hasMorePath != null
-            || lastPath != null && PaginationSupport.flag(resp.json(), lastPath, "last_path") != null
+            || lastPath != null && PaginationSupport.flag(resp, lastPath, "last_path") != null
             || !before.filtered() && (totalPagesPath != null && PaginationSupport.number(resp.json(), totalPagesPath, "total_pages_path") != null
                 || sizeParam != null && PaginationSupport.declaredItems(resp.json(), totalPath).isPresent());
     }

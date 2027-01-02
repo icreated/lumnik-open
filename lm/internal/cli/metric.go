@@ -55,9 +55,7 @@ func newMetricApplyCmd() *cobra.Command {
 			} else {
 				fmt.Fprintf(cmd.OutOrStdout(), "Applied metric %q (definition version %d)\n", applied.Name, applied.DefinitionVersion)
 			}
-			for _, w := range applied.Warnings { // #2474: applied, so the exit stays 0
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
-			}
+			printWarnings(cmd, applied.Warnings) // #2474
 			return nil
 		},
 	}

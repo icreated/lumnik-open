@@ -22,6 +22,11 @@ class SqlIdentifiersTest {
     /** #2010: Postgres keeps a name's first 63 bytes, and never half a character. */
     @Test
     void keptName_is_what_postgres_keeps_of_a_name() {
+        assertThat(SqlIdentifiers.cut("a".repeat(63))).isEmpty();
+        assertThat(SqlIdentifiers.cut("a".repeat(64))).contains("has 64 bytes, and PostgreSQL keeps 63 of a name");
+        assertThat(SqlIdentifiers.cut("é".repeat(32))).contains("has 64 bytes, and PostgreSQL keeps 63 of a name");
+        assertThat(SqlIdentifiers.cutHubTable("a".repeat(61))).isEmpty();
+        assertThat(SqlIdentifiers.cutHubTable("a".repeat(62))).isPresent();
         assertThat(SqlIdentifiers.keptName("orders")).isEqualTo("orders");
         assertThat(SqlIdentifiers.keptName("a".repeat(63))).isEqualTo("a".repeat(63));
         assertThat(SqlIdentifiers.keptName("a".repeat(70))).isEqualTo("a".repeat(63));

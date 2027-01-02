@@ -5,11 +5,14 @@ import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.hub.export.destination.FileDestinationException;
 import io.lumnik.hub.export.destination.FileDestinationException.Fault;
+import io.lumnik.hub.export.destination.PublishedArtifact;
 import io.lumnik.hub.testsupport.TestOutbound;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -21,6 +24,7 @@ import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
@@ -29,11 +33,14 @@ import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.net.SocketException;
 import java.security.cert.CertificateException;
 import javax.net.ssl.SSLHandshakeException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -96,8 +103,103 @@ class S3FileDestinationStatusMappingTest {
                 throw failure;
             if (request instanceof AbortMultipartUploadRequest)
                 return AbortMultipartUploadResponse.builder().build();
+            if (request instanceof HeadObjectRequest) return HeadObjectResponse.builder().build(); // another's object
             return null;
         };
+    }
+
+    /** #2898: every way an answer is lost once the object is there, and the object then read back is this run's. */
+    static List<Arguments> answersLost() {
+        return List.of(
+            Arguments.of("the client tried again by itself", status(412, "PreconditionFailed")),
+            Arguments.of("the store knows the completed upload no more", status(404, "NoSuchUpload")),
+            Arguments.of("the store gave up on its answer", status(503, "SlowDown")),
+            Arguments.of("the connection dropped", new UncheckedIOException(new SocketException("reset"))),
+            Arguments.of("no answer in time", SdkClientException.create("timeout")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("answersLost")
+    void an_object_carrying_this_uploads_mark_is_delivered(String how, RuntimeException failure) throws Exception {
+        for (int size : new int[] {3, PART + 1}) {
+            var stub = new StubS3();
+            stub.answer = request -> request instanceof HeadObjectRequest
+                ? HeadObjectResponse.builder().eTag("etag-there").versionId("v-there").metadata(sent(stub)).build()
+                : commitFailsWith(failure).apply(request);
+            var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+            destination.open().write(new byte[size]);
+
+            PublishedArtifact receipt = destination.commit();
+
+            assertThat(receipt).isEqualTo(new PublishedArtifact("s3", "s3://b/k", "v-there", "etag-there"));
+            assertThat(stub.of(AbortMultipartUploadRequest.class)).as("nothing is left to abort").isEmpty();
+        }
+    }
+
+    /** The metadata the last write of the object's own carried. */
+    private static Map<String, String> sent(StubS3 stub) {
+        List<PutObjectRequest> put = stub.of(PutObjectRequest.class);
+        return put.isEmpty() ? stub.of(CreateMultipartUploadRequest.class).getLast().metadata() : put.getLast().metadata();
+    }
+
+    /** Two uploads of the same bytes never carry the same mark. */
+    @Test
+    void each_upload_has_a_mark_of_its_own() throws Exception {
+        var marks = new HashSet<Map<String, String>>();
+        for (int size : new int[] {3, 3, PART + 1, PART + 1}) {
+            var stub = new StubS3();
+            stub.answer = commitFailsWith(status(412, "PreconditionFailed"));
+            var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+            destination.open().write(new byte[size]);
+            assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class)
+                .hasMessageContaining("refusing to overwrite");
+            marks.add(Map.copyOf(sent(stub)));
+        }
+        assertThat(marks).hasSize(4);
+    }
+
+    /** Not allowed to read the object back, or no answer, or gone since: the collision says it may be this run's. */
+    @ParameterizedTest
+    @ValueSource(ints = {403, 404, 503, 0})
+    void an_object_that_cannot_be_read_back_may_be_this_runs_own(int head) throws Exception {
+        var stub = new StubS3();
+        stub.answer = request -> {
+            if (!(request instanceof HeadObjectRequest)) return commitFailsWith(status(412, "PreconditionFailed")).apply(request);
+            throw head == 0 ? SdkClientException.create("timeout") : status(head, null);
+        };
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(1);
+
+        assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationCollisionException.class)
+            .hasMessageContaining("already exists").hasMessageContaining("it may be this run's own file");
+    }
+
+    /** The last part did not leave: the object was never asked for, and a store that does not answer is not asked again. */
+    @Test
+    void a_part_that_fails_reads_nothing_back() throws Exception {
+        var stub = new StubS3();
+        stub.answer = request -> {
+            if (request instanceof UploadPartRequest u && u.partNumber() == 2) throw SdkClientException.create("timeout");
+            return commitFailsWith(status(500, "never reached")).apply(request);
+        };
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(new byte[PART + 1]);
+
+        assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationException.class)
+            .isNotInstanceOf(FileDestinationCollisionException.class);
+        assertThat(stub.of(HeadObjectRequest.class)).isEmpty();
+    }
+
+    /** A refusal is an answer: nothing was written, and nothing is read back. */
+    @Test
+    void a_refused_write_reads_nothing_back() throws Exception {
+        var stub = new StubS3();
+        stub.answer = commitFailsWith(status(403, "AccessDenied"));
+        var destination = new S3FileDestination(stub.client(), "b", "k", PART);
+        destination.open().write(1);
+
+        assertThatThrownBy(destination::commit).isInstanceOf(FileDestinationException.class).hasMessageContaining("403");
+        assertThat(stub.of(HeadObjectRequest.class)).isEmpty();
     }
 
     @Test

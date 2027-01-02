@@ -7,13 +7,11 @@ import io.lumnik.extraction.spi.ask.AskResult;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.AskToSqlAgent;
 import io.lumnik.hub.ask.MetricSchemaBuilder;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.llm.spi.Analytic;
 import io.lumnik.llm.spi.ChatPort;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.time.Instant;
 import java.util.List;
@@ -33,7 +31,6 @@ import org.mockito.Mockito;
  * quarter to date holds the 55 days from 10-01 to 11-24.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class MetricWindowCitationIT extends MetricOverTimeITSupport {
 
     static final Instant WEDNESDAY = Instant.parse("2026-11-25T10:00:00Z");

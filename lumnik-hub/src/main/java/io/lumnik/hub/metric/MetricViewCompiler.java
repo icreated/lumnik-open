@@ -23,6 +23,7 @@ import io.lumnik.hub.process.RowRollFit;
 import io.lumnik.hub.process.RowUnitFit;
 import io.lumnik.hub.process.watch.ProcessWatchStore;
 import io.lumnik.hub.sql.HubRelations;
+import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.unit.EntityUnits;
@@ -41,6 +42,7 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -297,11 +299,11 @@ public class MetricViewCompiler {
      * and of every view beneath it. Two versions that share it give the same figures of the same rows: a manifest applied
      * again unchanged, its own or its Entity's, is a version more and no other definition.
      */
-    private static String computed(Connection c, Validated v) {
+    private static String computed(Connection c, String metric) {
         return Jdbc.queryOne(c, "MetricViewCompiler.computed", RelationWriters.BENEATH + " SELECT encode(sha256(convert_to("
             + "string_agg(k.oid::regclass || E'\n' || pg_catalog.pg_get_viewdef(k.oid), E'\n' ORDER BY k.oid::regclass::text), "
             + "'UTF8')), 'hex') FROM rel JOIN pg_catalog.pg_class k ON k.oid = rel.oid AND k.relkind = 'v'",
-            ps -> ps.setArray(1, c.createArrayOf("text", new String[] {MetricCompiler.computeViewName(v.m().name())})),
+            ps -> ps.setArray(1, c.createArrayOf("text", new String[] {MetricCompiler.computeViewName(metric)})),
             rs -> rs.getString(1)).orElseThrow();
     }
 
@@ -326,16 +328,58 @@ public class MetricViewCompiler {
      */
     private void recompileSame(Connection c, Validated v, int version) throws SQLException {
         compileViews(c, v, version);
-        if (!v.m().materialize()) return;
-        String computes = computed(c, v);
+        if (v.m().materialize()) restate(c, v.m().name(), version);
+    }
+
+    /** Every version of {@code metric} that computed what {@code version} did says what its views are now. */
+    private static void restate(Connection c, String metric, int version) {
+        String computes = computed(c, metric);
         Jdbc.update(c, "MetricViewCompiler.recompileSame", "UPDATE core.metric_definition d "
             + "SET citation = jsonb_set(d.citation, '{computes}', to_jsonb(?::text)) FROM core.metric_definition k "
             + "WHERE k.name = ? AND k.version = ? AND d.name = k.name AND d.citation ->> 'computes' = k.citation ->> 'computes'",
             ps -> {
                 ps.setString(1, computes);
-                ps.setString(2, v.m().name());
+                ps.setString(2, metric);
                 ps.setInt(3, version);
             });
+    }
+
+    /**
+     * #2890: the materialised metrics over {@code entities}, whose views say their tenant from here on and nothing else: a
+     * version compiled before is no other definition than the same one applied again.
+     */
+    public void restateOver(Connection c, Collection<String> entities) throws SQLException {
+        for (String entity : entities)
+            for (StoredMetric s : store.overEntity(c, entity))
+                if (s.materialize() && "valid".equals(s.status())) restate(c, s.name(), s.definitionVersion());
+    }
+
+    /** The metrics whose published view an earlier hub compiled: it does not say its tenant (#2890). */
+    public List<String> withoutTheirTenant() {
+        return Jdbc.query(adminDs, "MetricViewCompiler.withoutTheirTenant", "SELECT m.name FROM core.metric_manifest m JOIN "
+            + "pg_catalog.pg_views v ON v.schemaname = '" + EntityViewCompiler.SCHEMA + "' AND v.viewname = '" + HubRelations.METRIC_VIEW
+            + "' || lower(m.name) WHERE m.materialize AND v.definition NOT LIKE '%app.current_tenant%' ORDER BY m.name", ps -> {}, rs -> rs.getString(1));
+    }
+
+    /**
+     * {@code metric}'s published view says its tenant, in place: the same columns, so what reads it stays. It reads stored
+     * points, so neither its Entity nor its validity matters (#2890).
+     */
+    public void sayItsTenant(String metric, String lockWait) {
+        String view = MetricCompiler.viewName(metric);
+        Jdbc.transaction(adminDs, "MetricViewCompiler.sayItsTenant", c -> {
+            Jdbc.update(c, "MetricViewCompiler.lockWait", "SET LOCAL lock_timeout = '" + lockWait + "'", ps -> {});
+            // the row first, as an apply takes them
+            Jdbc.queryOne(c, "MetricViewCompiler.held", "SELECT 1 FROM core.metric_manifest WHERE name = ? FOR UPDATE",
+                ps -> ps.setString(1, metric), rs -> 1);
+            String published = Jdbc.queryOne(c, "MetricViewCompiler.published", "SELECT pg_catalog.pg_get_viewdef(to_regclass(?))",
+                ps -> ps.setString(1, view), rs -> Objects.requireNonNullElse(rs.getString(1), "")).orElse("");
+            if (published.isEmpty() || published.contains("app.current_tenant")) return;   // dropped, or compiled meanwhile
+            try (Statement st = c.createStatement()) {   // its WHERE is its last clause (MetricCompiler.publishedStatements)
+                st.execute("CREATE OR REPLACE VIEW " + view + " WITH (security_invoker = true) AS "
+                    + published.strip().replaceFirst(";$", "") + " AND g." + TenantRlsScope.OWN_ROWS);
+            }
+        });
     }
 
     /**
@@ -350,7 +394,7 @@ public class MetricViewCompiler {
         String citation;
         try {
             Map<String, Object> cited = new LinkedHashMap<>(MetricCompiler.citation(v));
-            if (v.m().materialize()) cited.put("computes", computed(c, v));
+            if (v.m().materialize()) cited.put("computes", computed(c, v.m().name()));
             citation = JSON.writeValueAsString(cited);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("a metric citation did not serialize", e);

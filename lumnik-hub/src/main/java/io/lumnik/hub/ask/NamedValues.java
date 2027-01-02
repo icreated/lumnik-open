@@ -60,8 +60,8 @@ final class NamedValues {
         String value = pattern.substring(lead ? 1 : 0, pattern.length() - (trail ? 1 : 0));
         if (!(lead || trail) || value.isBlank() || value.contains("%") || value.contains("\\")) return null;
         String y = Pattern.quote(QuestionWords.fold(value));
-        long times = Pattern.compile("(?<![\\p{L}\\p{N}])" + y + "(?![\\p{L}\\p{N}])").matcher(folded).results().count();
-        boolean namedHere = Pattern.compile("\\b" + NAMING_NOUN + "\\s+\"?" + y + "\"?(?![\\p{L}\\p{N}])")
+        long times = Pattern.compile("(?<![\\p{L}\\p{N}])" + y + "(?![\\p{L}\\p{N}%])").matcher(folded).results().count();
+        boolean namedHere = Pattern.compile("\\b" + NAMING_NOUN + "\\s+\"?" + y + "\"?(?![\\p{L}\\p{N}%])")
             .matcher(folded).find();
         return times == 1 && namedHere ? value : null;
     }

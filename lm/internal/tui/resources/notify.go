@@ -146,7 +146,11 @@ func (p *Notify) create() {
 					say(p.onError, fmt.Sprintf("add rule: %v", err))
 					return
 				}
-				say(p.toast, fmt.Sprintf("✓ rule %d: %s → %s", created.ID, created.EventPattern, created.Recipient))
+				if len(created.Warnings) > 0 { // it stays on the footer, where a toast goes
+					say(p.onError, fmt.Sprintf("rule %d added, but %s", created.ID, strings.Join(created.Warnings, " · ")))
+				} else {
+					say(p.toast, fmt.Sprintf("✓ rule %d: %s → %s", created.ID, created.EventPattern, created.Recipient))
+				}
 				p.Refresh()
 			}
 		})

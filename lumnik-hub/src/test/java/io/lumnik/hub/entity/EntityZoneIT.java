@@ -1,13 +1,11 @@
 package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,7 +25,6 @@ import static org.hamcrest.Matchers.not;
  * are fused by two entities, one declaring {@code zone: Europe/Paris}, one not.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class EntityZoneIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;

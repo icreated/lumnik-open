@@ -32,6 +32,8 @@ public class RagReindexResource {
     @POST
     @RequiresPermission("lm_admin")
     public Response reindex() {
+        // #2900: nothing to index with (Open, or the AI switched off): the bare 404 the Ask doors answer there, never a 202
+        if (!indexer.hasModel()) return Response.status(Response.Status.NOT_FOUND).build();
         indexer.reindex();
         return Response.accepted(Map.of("status", "reindex_started")).build();
     }

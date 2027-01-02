@@ -3,14 +3,12 @@ package io.lumnik.hub.entity;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.EntitySchemaBuilder;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,7 +23,6 @@ import static org.hamcrest.Matchers.containsString;
 
 /** #1974: a point is two numeric columns of the fused view; the card says so, and only then. */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)   // reused: no new application for this class
 class EntityPointsIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;

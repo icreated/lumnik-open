@@ -71,6 +71,98 @@ then turn it on. Turning it off again:
 Some releases change what existing data means. Read every section from the release you leave, up to the one you install,
 the newest first. Each says who is concerned, what you see and what to do.
 
+### Coming to v1.29.0 { #coming-to-v1-29-0 }
+
+**Install `lm` 1.25.0 with the hub.** Two things to do **before** the upgrade: let the Kafka runs end, and prepare the tools that read
+the database as `lumnik_admin`.
+
+#### Kafka: equal messages are no longer merged { #kafka-equal-messages-are-no-longer-merged }
+
+**Who is concerned:** a hub with a Kafka connector (Pro).
+
+**What you see:** three messages that hold the same are now three rows. They were one. Counts and sums over the table may go up.
+
+**The gesture:**
+
+1. **Before the upgrade,** let the Kafka runs end: `lm run list` shows none `Running`. A run stopped in the middle of a write may leave
+   its last messages twice, 500 at most.
+2. **After it,** to get back the messages merged before, read the topic again:
+
+    ```bash
+    lm endpoint reset-cursor <connector>/default
+    lm connector run <connector>
+    ```
+
+**The first run may end `Partial`, once.** It names messages it may never have read. Was the topic deleted and created again? Read it with
+a second connector, and keep the first one for its history. If not, there is nothing to do. See
+[Created again just before an upgrade](../connectors/kafka/when-the-topic-misbehaves.md#created-again-just-before-an-upgrade-to-v1290-or-later).
+
+Only the messages Kafka still holds come back. **Do not reset** a topic that was deleted and created again before the upgrade, nor a
+connector whose `promote` you changed since: read the topic with a second connector. See [Get back equal messages that were merged](../connectors/kafka.md#get-back-equal-messages-that-were-merged).
+
+#### The views want a tenant { #the-views-want-a-tenant }
+
+**Who is concerned:** a tool, a script or a dump that reads `connector.v_*` or `connector.metric_*` as `lumnik_admin`.
+
+**What you see:** the views give no row until the connection names a tenant. They gave the rows of every tenant, mixed. The screens, `lm`
+and the chat do not change.
+
+**The gesture:**
+
+1. **Before the upgrade,** add one line at the start of each session:
+
+    ```sql
+    SET app.current_tenant = '1';   -- your tenant id
+    ```
+
+2. **After it,** wait until the hub has brought its views up to date, usually a few minutes:
+
+    ```bash
+    curl -s http://localhost:8080/api/platform/health -H "Authorization: Bearer $(lm token)" | jq -c .views     # {"status":"ok"}
+    ```
+
+If it stays `pending`, see [Views left after an upgrade](../recipes/analyze-the-database.md#views-left-after-an-upgrade).
+
+**A dump you restore elsewhere** needs the tenant too, once: `ALTER DATABASE <your-database> SET app.current_tenant = '1';`. See
+[Reversibility & exit](../reversibility.md#what-leaving-looks-like-concretely).
+
+#### An archive in the folder you read { #an-archive-in-the-folder-you-read }
+
+**Who is concerned:** a file connector that archives under the S3 `prefix`, or in the SFTP folder, it reads.
+
+**What you see:** it read its own archives again, under a longer name each time. It now leaves the files where they are, and each run
+says `file(s) read but not archived`. Its next `lm apply` is refused.
+
+**The gesture:** give it another `archive_prefix`, `archive_bucket` or `archive_path`, and apply it again. Then remove the archives that
+piled up. See [Archive away from what the connector reads](../connectors/csv.md#the-archive-lies-where-the-connector-reads).
+
+#### A mail rule takes one address { #a-mail-rule-takes-one-address }
+
+**Who is concerned:** a mail rule with two addresses.
+
+**What you see:** it never sent a mail, and it still does not. A new one is refused.
+
+**The gesture:** find it with `lm notify list`. Remove it, and add [one rule per address](../email.md).
+
+#### A name over 63 bytes { #a-name-over-63-bytes }
+
+**Who is concerned:** an entity with a column name over 63 bytes, or a CSV, JDBC or Kafka connector with a table name that long. An
+accented letter counts for two.
+
+**What you see:** the next `lm apply` is refused and names the field. The runs of such a connector already failed, with
+`an internal step failed`. They now name the table.
+
+**The gesture:** shorten the name, then apply again.
+
+#### A refused file that is gone { #a-refused-file-that-is-gone }
+
+**Who is concerned:** a connector whose file is the whole table (`full_refresh`).
+
+**What you see:** the hub refused the file, and somebody took it away. The next run ended `Completed`, as if the old rows were good. It
+now fails, until the file is back.
+
+**The gesture:** put a good file in the folder. See [One file is the table](../connectors/csv.md#one-file-is-the-table-full-refresh).
+
 ### Coming to v1.28.0 { #coming-to-v1-28-0 }
 
 **Install `lm` 1.24.0 with the hub.** One thing to check **before** the upgrade: the `.env` you start the hub with.
@@ -472,7 +564,8 @@ reads it whole.
 **What you see:**
 
 - After the upgrade, the hub computes each stored metric once more. Until then the figure stays, and `lm status` says
-  `computed by an older hub — wait for the next computation`.
+  `computed by an older hub — wait for the next computation`. If the entity has rows without a key, `lm status` says
+  `not computed yet` instead, with no date.
 - `lm status` counts what the entity left out: `connector.t_open_items: 1 row without a key, left out`. The trust is `unknown`,
   and `lm status --check` no longer exits `0`.
 - **A figure can go down.** A key made only of spaces is a missing key. Before, forty invoices without a number were one row, and
@@ -2555,6 +2648,11 @@ since are lost.
 3. `deploy/selfhost/restore.sh backups/<UTC-stamp>`: the database as it was before the upgrade.
 
 ## If the boot fails mid-migration
+
+**`deadlock detected` after a start you stopped?** Start the hub again. The migration of the start before was still running in
+PostgreSQL. Nothing is lost, and there is nothing to restore.
+
+For any other failure:
 
 The migration stops at the failing version; later migrations do not touch your data, and the hub
 does not become healthy.

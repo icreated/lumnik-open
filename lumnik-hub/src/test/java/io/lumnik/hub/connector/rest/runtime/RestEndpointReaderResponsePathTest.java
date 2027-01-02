@@ -199,6 +199,75 @@ class RestEndpointReaderResponsePathTest {
         assertThatThrownBy(() -> ids(1, xml, first, "<a><fault>quota</fault></a>")).hasMessageContaining("announced one more page");
     }
 
+    private static final String ENVELOPE = "<e:Envelope xmlns:e=\"http://schemas.xmlsoap.org/soap/envelope/\"><e:Body>%s</e:Body></e:Envelope>";
+
+    /** What a service answers when nothing changed since the last run, in SOAP. */
+    private ReadResult<Map<String, Object>> soapRead(String responsePath, String body) {
+        declared = Map.of("kind", "soap", "header", "", "body", "<q/>");
+        return read(1000, Map.of("kind", "soap", "page_size", 10, "last_page_path", "$.Body.R.LastPage", "response_path", responsePath),
+            ENVELOPE.formatted(body));
+    }
+
+    /** #2887: XML has no empty list. A feed with nothing new failed every night that nothing had changed. */
+    @ParameterizedTest
+    @ValueSource(strings = {"<R><L></L></R>", "<R><L/><LastPage>1</LastPage></R>", "<R><L> \n </L></R>",
+        "<R><L xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\" i:nil=\"true\"/></R>", "<R><L><C i:nil=\"true\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"/></L></R>"})
+    void a_soap_first_page_whose_list_holds_no_row_is_a_success_with_zero_rows(String body) {
+        assertThat(rows(soapRead("$.Body.R.L.C", body))).isEmpty();
+    }
+
+    /** The feed of the ticket: only what changed is asked, and nothing did. */
+    @Test
+    void an_incremental_soap_read_with_nothing_new_is_a_success_with_zero_rows() {
+        declared = new HashMap<>(WATERMARK);
+        declared.putAll(Map.of("kind", "soap", "header", "", "body", "<q/>"));
+        assertThat(rows(read(1000, Map.of("kind", "soap", "page_size", 10, "last_page_path", "", "response_path", "$.Body.R.L.C"),
+            ENVELOPE.formatted("<R><L></L></R>")))).isEmpty();
+    }
+
+    /** The rows stand beside the flag the manifest names: with none, the element holds the flag alone. */
+    @Test
+    void the_fields_the_manifest_names_are_no_row_under_another_name() {
+        assertThat(rows(soapRead("$.Body.R.C", "<R><LastPage>true</LastPage><Error_spcMessage/></R>"))).isEmpty();
+    }
+
+    /** Anything else there may be the rows under another name, or an error: the run still fails (#1806). */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "$.Body.R.L.C|<R><L><Customer><id>1</id></Customer></L></R>",
+        "$.Body.R.L.C|<R><L><Customer>1</Customer></L></R>",
+        "$.Body.R.C|<R><LastPage>true</LastPage><Error>quota</Error></R>",
+        "$.Body.R.L.C|<R><Error>quota</Error></R>",
+        "$.Body.R.L.C|<R/>",
+        "$.Body.R.L.C|<Other><L/></Other>"})
+    void a_soap_first_page_that_holds_something_else_fails_the_run(String responsePath, String body) {
+        assertThatThrownBy(() -> soapRead(responsePath, body)).isInstanceOf(ConnectorException.class)
+            .hasMessageContaining("pagination.response_path reads nothing on the first page");
+    }
+
+    private ReadResult<Map<String, Object>> xmlRead(Map<String, Object> pagination, String body) {
+        declared = Map.of("response_format", "xml");
+        return read(1000, pagination, body);
+    }
+
+    @Test
+    void a_rest_xml_first_page_whose_list_holds_no_row_is_a_success_with_zero_rows() {
+        Map<String, Object> none = Map.of("kind", "none", "response_path", "$.list.c");
+        assertThat(rows(xmlRead(none, "<r><list/></r>"))).isEmpty();
+        assertThat(rows(xmlRead(none, "<r><list></list><at>2026-01-01</at></r>"))).isEmpty();
+        assertThat(rows(xmlRead(Map.of("kind", "none", "response_path", "$.c"), "<r/>"))).as("the root holds the rows").isEmpty();
+        assertThat(rows(xmlRead(with(none, "total_path", "$.list['@count']"), "<r><list count=\"0\"/></r>"))).as("the count is named").isEmpty();
+    }
+
+    @Test
+    void a_rest_xml_first_page_that_holds_something_else_fails_the_run() {
+        Map<String, Object> none = Map.of("kind", "none", "response_path", "$.list.c");
+        for (String body : List.of("<r><list><d><id>1</id></d></list></r>", "<r><list error=\"quota\"/></r>", "<r><error>quota</error></r>", "<r/>", "")) {
+            assertThatThrownBy(() -> xmlRead(none, body)).as(body)
+                .hasMessageContaining("pagination.response_path reads nothing on the first page");
+        }
+    }
+
     /** SOAP writes an attribute beside the rows with no mark: what every page's element holds is no error. */
     @Test
     void an_announced_soap_page_with_no_row_ends_the_read() {

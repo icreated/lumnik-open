@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.common.text.Text;
 import io.lumnik.hub.connector.mapping.MappingValidationException;
 import io.lumnik.hub.connector.mapping.Zones;
+import io.lumnik.hub.event.EventPatterns;
 import io.lumnik.hub.manifest.ManifestKeys;
 import io.lumnik.hub.manifest.ManifestSurface;
 import io.lumnik.hub.sql.SqlIdentifiers;
@@ -69,6 +70,8 @@ public class WorkflowManifestParser {
      *  legal here and illegal under {@code t_}: the two prefixes do not share an alphabet. */
     private static final String FUSED_VIEW_NAME_RX = "[a-z0-9_]+";
     private static final String AFTER_RX = "[0-9]+[mhd]";
+    /** What the apply door takes: nine digits, as the filters' clocks read. More could not be added to a date (#2895). */
+    private static final String COUNTABLE_RX = "[0-9]{1,9}[mhd]";
     /** The one trigger {@code spec.check} knows besides the apply, which always checks. */
     private static final String INGESTION_TRIGGER = "ingestion";
     /** A Workflow's {@code metadata.name}; an Export naming one in {@code spec.on} checks it the same way (#2233). */
@@ -77,7 +80,7 @@ public class WorkflowManifestParser {
     public static final String ENTRY_NAME_RX = NAME_RX;
     private static final int MAX_ENTRIES = 16;
     /** An entry's event type, {@code workflow.entered.<workflow>.<entry>}, fits core.event_outbox.event_type. */
-    public static final String ENTERED_PREFIX = "workflow.entered.";
+    public static final String ENTERED_PREFIX = EventPatterns.ENTERED_PREFIX;
     private static final int MAX_EVENT_TYPE = 120;
 
     /** Alias/code matching normalization — trim + lowercase. Excel reality is dirty input, not error. */
@@ -106,7 +109,8 @@ public class WorkflowManifestParser {
 
     /**
      * {@link #parse(JsonNode)} for the apply door: a flag or a list written otherwise is refused, where a stored manifest
-     * reads it as absent (#2744). A finished document whose {@code terminal: yes} is left out raises dormancy decisions.
+     * reads it as absent (#2744). A finished document whose {@code terminal: yes} is left out raises dormancy decisions. So is
+     * a dormancy too long to count, which a stored one may hold: refused there, it would take the tenant's other Workflows along.
      */
     public WorkflowManifest parseStrictly(JsonNode root) {
         JsonNode spec = root.path("spec");
@@ -123,7 +127,10 @@ public class WorkflowManifestParser {
         for (JsonNode t : spec.path("transitions")) {
             ManifestKeys.requireValues(t, "from", "spec.transitions[" + i++ + "].from", "state codes");
         }
-        return parse(root);
+        WorkflowManifest m = parse(root);
+        if (m.dormancy() != null && !m.dormancy().after().matches(COUNTABLE_RX)) throw new IllegalArgumentException(
+            "spec.dormancy.after takes a number of at most nine digits, then m, h or d (e.g. 30d): " + m.dormancy().after());
+        return m;
     }
 
     public WorkflowManifest parse(JsonNode root) {

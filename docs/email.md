@@ -27,6 +27,22 @@ ID    EVENTS                RECIPIENT               TEMPLATE            ENABLED
 
 - `--events` takes an exact type or a prefix ending in `.*` — see the
   [event registry](outputs.md#the-event-registry).
+- **A misspelt event is said, and the rule is kept.** Read the warning: remove the rule and add it again. A hook you wrote
+  may publish a type of its own: then the warning does not apply.
+
+    ```
+    $ lm notify add --events 'connector.run.fail' --to integrator@example.com
+    rule 1001: connector.run.fail → integrator@example.com
+    warning: no event of this hub matches 'connector.run.fail': nothing will arrive, unless a hook of yours publishes it. GET /api/platform/events lists the types; a Process or a Workflow adds its own, decision.* and workflow.*
+    ```
+
+- `--to` takes **one address**, with or without a name (`ADV <adv@example.com>`). Two recipients are two rules:
+
+    ```
+    $ lm notify add --events 'decision.*' --to 'adv@example.com,chef@example.com'
+    Error: API error 400: recipient must be one address (adv@example.com): add one rule per recipient
+    ```
+
 - **Narrow a rule to one table (HTTP only):** no `lm` flag does it. Post the rule with
   `entityFilter` and the table's full name ([mint `$TOKEN`](recipes/test-the-api.md#mint-a-token)):
 
@@ -118,7 +134,8 @@ Templates ship inside the hub image: the published image cannot take your own. P
 ## Delivery — what to expect
 
 - A mail leaves within about 5 seconds.
-- **Mocked** until the deploy sets the SMTP knobs ([turn on email delivery](deploy.md#turn-on-email-delivery)).
+- **Mocked** until the deploy sets the SMTP knobs ([turn on email delivery](deploy.md#turn-on-email-delivery)). No mail
+  leaves: each one is written whole in the hub's log, recipient, subject and text.
 - **A failed send is tried again**, three attempts in all, then given up on that mail alone. One broken
   recipient does not block the others. A mail whose template fails is given up at once.
 - **A hub crash does not lose a mail.** A mail can go twice if the hub stops after the mail server took it

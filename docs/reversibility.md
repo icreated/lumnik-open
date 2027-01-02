@@ -20,7 +20,7 @@ below runs on your own machines.
 | Asset | Format | How you take it |
 |---|---|---|
 | The ingested mirror | **Plain PostgreSQL 18 tables** in schemas `connector` and `ext` — ordinary columns, no application-layer encryption ([what is and isn't encrypted](security/rls.md#data-at-rest-what-is-encrypted-and-what-is-not)) | Any PostgreSQL client, or the dump below |
-| Fused entities | SQL views over those tables (`connector.v_*`) | Query the views, or `lm entity export NAME -o FILE` (CSV) while the hub runs |
+| Fused entities | SQL views over those tables (`connector.v_*`) | Query the views, [your tenant named](#what-leaving-looks-like-concretely), or `lm entity export NAME -o FILE` (CSV) while the hub runs |
 | The whole database | A **standard `pg_dump -Fc`**, the file the [backup script](operations/backup-restore.md) writes. Nothing schedules it: install the documented cron for a nightly one | `pg_restore` into any PostgreSQL 18+ **with the pgvector extension available**, with or without lumnik |
 | Your configuration | The YAML manifests | The files you applied are in **your** repository. Everything else is in the dump, and the hub prints most of it back as YAML — see below |
 | The chat corpus (Pro) | the text of each indexed chunk, in clear, with its embedding | The text is portable; see the embeddings caveat below |
@@ -64,7 +64,16 @@ The exit artifact is the backup you already take.
 
 ## What leaving looks like, concretely
 
-1. `./deploy/selfhost/backup.sh` one last time — `lumnik.dump` is your data, complete.
+1. Check that every view is up to date, then run `./deploy/selfhost/backup.sh` one last time: `lumnik.dump` is your data,
+   complete.
+
+    ```
+    $ curl -s http://localhost:8080/api/platform/health -H "Authorization: Bearer $(lm token)" | jq -c .views
+    {"status":"ok"}
+    ```
+
+    After an upgrade, the hub compiles its views again in the background. Until this says `ok`, a view may still give the
+    rows of every tenant to who reads the dump: [Views left after an upgrade](recipes/analyze-the-database.md#views-left-after-an-upgrade).
 2. Keep the manifests you version in git. A connector made without a file (`lm source jdbc add`,
    `lm csv ingest`) is in the dump, and `lm connector get NAME` prints it while the hub still runs.
 3. Restore the dump wherever your next tool reads PostgreSQL, or keep it as the archived record
@@ -73,5 +82,14 @@ The exit artifact is the backup you already take.
     ```bash
     pg_restore --no-owner --no-privileges -d <your-database> lumnik.dump
     ```
-4. Decommission the stack. Your source system never noticed lumnik arriving; it will not notice it
+4. Name your tenant in the restored database: the views (`connector.v_*`, `connector.metric_*`) give its rows, and none
+   until you do. With one tenant, name it once for every new connection:
+
+    ```sql
+    ALTER DATABASE <your-database> SET app.current_tenant = '1';   -- your tenant id
+    ```
+
+    With several, start each session with `SET app.current_tenant = '2';`. The tables (`connector.t_*`, `ext.*`) hold every
+    tenant's rows, each with its `tenant_id`.
+5. Decommission the stack. Your source system never noticed lumnik arriving; it will not notice it
    leaving.

@@ -300,6 +300,8 @@ zero-row caveat) follow `lang`, in English or French; anything else gets English
 - a phrased answer withheld for a figure the rows do not back;
 - a model that could not write the answer (the query ran: `rows` and `sql` are the result).
 
+A model that answers with an empty text is not one of them: `"answer": null` under `"abstained": false`. Show the rows.
+
 Treat `rowCount: 0` as *"read the answer text"*, never as *"there are none"*. A count of 0 under
 `abstained: true` keeps its row (`rowCount: 1`, `rows: [{"count": 0}]`): branch on `abstained`, not
 on `rowCount`.
@@ -417,7 +419,8 @@ granted scopes** in this list.
 ### Your default scope
 
 `GET` / `PUT /api/platform/users/me/scope` (`lm scope` / `lm scope set TAG`) read and set the default
-the chat doors use when a request names no scope (`{"defaultScope": "compta"}`; empty string clears it). Both answer
+the chat doors use when a request names no scope (`{"defaultScope": "compta"}`; empty string clears it). The `PUT` takes any text: a scope that does not exist is stored too, and the chat then finds
+nothing. Both answer
 `404 {"error":"no user record on this hub for user_id N"}` when your token names a hub user id
 that has no row on this hub ([BYO IdP](../security/byo-idp.md#troubleshooting)).
 
@@ -788,6 +791,7 @@ type refuses: `400`, naming the parameter, never the value sent.
 |---|---|---|
 | `400` | `{"error": "question is required"}` (chat), `{"error": "query is required"}` (search), `{"error": "scope is required"}` (schema) | missing/blank required field |
 | `400` | `{"error": "previous must be at most 1000 characters"}`, `{"error": "previous is only read in analytic mode"}` | a [follow-up](#follow-up-questions) `previous` over the bound, or sent without `mode: analytic` |
+| `400` | no body | the request is not JSON, or a field has another type (`"topK": "x"`): nothing says which |
 | `404` | `{"error": "Unable to find matching target resource method"}` under `/api/platform/rag/`, `{"error": "HTTP 404 Not Found"}` on `/api/rag/chat` | chat, search, scopes or corpora on lumnik Open: the hub has no such door. `lm` prints `this hub's build has no Ask: …` |
 | `404` | no body | the same doors on lumnik Pro with the AI switched off. `lm` prints `this hub has the AI switched off (LUMNIK_AI_ENABLED=false): …` |
 | `401` | plain text `authentication required` + `WWW-Authenticate: Bearer` header | no/invalid token on `/api/platform/*` — note: **not** JSON |
@@ -798,7 +802,7 @@ type refuses: `400`, naming the parameter, never the value sent.
 | `409` | `{"error": "no schema discovered for scope '...' — apply an entity or run discovery first", "hint": "lm entity apply registers a schema for the scope; ask again after it lands"}` | analytic ask on a scope with no schema card at all — a fresh install, or a scope with no `kind: Entity` applied yet |
 | `409` | `{"error": "the stored schema card for scope '...' cannot be read (...) — re-run discovery, or apply the entity again, to replace it"}` | a door that reads the scope's card (`GET .../schema`, the views, a workflow or process apply that reads it; the ask adds the `hint` above): the stored card was edited by hand, or written in a shape this hub does not know |
 | `429` | `{"error": "rate limit exceeded"}` + `Retry-After: <seconds>` header | bucket exhausted — honor `Retry-After` before retrying |
-| `503` | `{"error": "...", "hint": "..."}` | the model or embedding service is missing or unreachable — a deployment problem, not a caller problem. The error names the model, never its runtime's address; the hint says what an operator checks. A reply that reached its output limit reads `the model's reply reached its output limit and was cut (…)`, and its hint names `ASK_SQL_NUM_PREDICT`. (An analytic ask whose SQL already ran is not a `503` when only the answer could not be written: it is a `200` with `abstained: true`, the rows and the SQL.) |
+| `503` | `{"error": "...", "hint": "..."}` | the model or embedding service is missing or unreachable — a deployment problem, not a caller problem. The error names the hub's port to the model, as `(ollama-analytic)`, never the runtime's address. A model that was never pulled reads the same as a runtime that is stopped: check `ollama list` too. The hint says what an operator checks. A reply that reached its output limit reads `the model's reply reached its output limit and was cut (…)`, and its hint names `ASK_SQL_NUM_PREDICT`. (An analytic ask whose SQL already ran is not a `503` when only the answer could not be written: it is a `200` with `abstained: true`, the rows and the SQL.) |
 | `503` | `{"error": "metric not computed yet", "since": "<instant>"}` + `Retry-After: 60` header | `GET /api/metrics/{name}` on a [materialised metric](../apps/metrics.md#heavy-metrics) with no computed result yet for your tenant; `since` is when its computation was asked for, absent when none is pending — retry after `Retry-After` |
 | `503` | `{"error": "analytic ask is unavailable: the readonly database role is not hardened", "hint": "an operator must harden the readonly database role: docs/security/rls.md#what-the-read-only-role-cannot-call"}` | analytic ask before the install step for the read-only role has run — [what to do](../security/rls.md#what-the-read-only-role-cannot-call) |
 

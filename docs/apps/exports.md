@@ -151,7 +151,8 @@ destination:
 - `access_key_env` / `secret_key_env` default to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 - An existing object is never replaced. The store must support conditional writes: AWS S3 does.
 - Nothing is visible under the key until the upload completes.
-- A write-only bucket works.
+- A write-only bucket works. If your account may also read the objects (`s3:GetObject`), the hub can tell its own file
+  after a network cut: see [`collision`](#failures-and-whether-to-retry).
 
 ### File-name tokens
 
@@ -190,7 +191,7 @@ An Export that delivers when a document enters a state also takes `${doc_key}` a
 | Line ending | `CRLF` (`\r\n`), after every record including the last |
 | Delimiter | `spec.format.delimiter`, default `,` |
 | Quoting | **every non-null value is quoted**, header included. `"` inside a value is doubled |
-| NULL | an empty, **unquoted** field |
+| NULL | an empty, **unquoted** field. In a file of one column, that is an empty line, which some CSV readers skip: they count fewer rows than `Rows` says |
 | Empty string | `""` (quoted), so it stays distinct from NULL |
 | Header | the `spec.columns` names in order, when `header: true` |
 | No rows | a file with only the header, or a 0-byte file with `header: false` (the 3 bytes of the BOM alone with `UTF-8-BOM`). It is still published |
@@ -594,7 +595,7 @@ third-party message.
 |---|---|---|---|
 | `definition` | entity dropped, scope removed from the entity, column gone | nothing | after fixing the entity or the manifest |
 | `generation` | reading or encoding the snapshot failed | nothing (temporary file removed, multipart aborted) | yes |
-| `publication` | upload or commit refused (credentials, missing directory, network, host key) | nothing | yes, once the cause is fixed |
+| `publication` | upload or commit refused (credentials, missing directory, network, host key) | **not confirmed.** Most often nothing. But when the connection drops at the very end, the file may be there, and the hub could not check that it is its own. On SFTP, a `.part` file may stay too, [below](#recovering-from-a-crash) | yes, once the cause is fixed: a retry never overwrites. If it ends in `collision`, look at the file |
 | `collision` | the final name already exists | the existing file, untouched | **no, look first** |
 | `interrupted` | the hub stopped mid-run (crash, restart) | possibly a leftover, [below](#recovering-from-a-crash) | yes: the retry [knows its own file](#what-a-retry-does) |
 
@@ -619,6 +620,9 @@ It is a new run, `ATTEMPT 2`. It writes the whole file again, under the
 - **`collision` says that a file has this name, not that yours was delivered.** Compare the remote file's SHA-256 with a
   fresh one-shot (`lm entity export … -o - | sha256sum`, same columns and order). Then either leave it, or move it aside on
   the remote and retry.
+- **On S3, a cut at the end of an upload is not a `collision`.** The hub recognises the file it has just sent, and the run
+  ends `Completed`. An account that may only write cannot look: the run ends in `collision`, and the reason says *it may
+  be this run's own file*.
 - Only `Failed` runs can be retried. A scheduled slot that was delivered since answers
   `409 {"error":"already delivered"}`.
 

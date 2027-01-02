@@ -252,7 +252,7 @@ spec:
 
       WARN     spec.tabs[2]
               tab 'search' is not offered by this hub; the declaration is kept and takes effect when a module offering it is active
-              → offered here: [fiches, inbox]
+              → offered here: [fiches, inbox, metrics, state]
     ```
 
 - Hiding a tab locks nothing: who may read what is still decided by roles and scopes.

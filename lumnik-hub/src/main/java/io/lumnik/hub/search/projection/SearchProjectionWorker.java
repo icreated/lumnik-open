@@ -49,6 +49,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
@@ -785,26 +786,33 @@ public class SearchProjectionWorker {
      */
     private void scanAndUpsert(long tenantId, String index, String entity, SearchIndexManifest manifest,
                                ProjectionSink sink, String gen, UUID runId) {
-        TenantScope.get(tenantId, () -> QuarkusTransaction.requiringNew().timeout(rebuildScanTimeoutSeconds)
-            .call(() -> {
-                EntityScanContext ctx = resolveScanContext(entity,
-                    "entity '" + entity + "' not found in EntityRegistry — cannot rebuild search index " + index);
-                String sql = buildScanSql(entity, manifest, ctx.resolutionMode(), ctx.matchColumns(), ctx.keyCol());
-
-                try (Connection c = readonlyDs.getConnection()) {
-                    TenantRlsScope.applyTo(c, tenantId);
-                    try (PreparedStatement ps = c.prepareStatement(sql)) {
-                        ps.setFetchSize(SCAN_BATCH_SIZE);
-                        try (ResultSet rs = ps.executeQuery()) {
-                            drainAndUpsert(rs, manifest.returnableFields(), ctx.resolutionMode(), ctx.matchColumns(),
-                                ctx.keyCol(), tenantId, index, sink, gen, runId);
-                        }
-                    } catch (SQLException e) {
-                        throw explainUnreadableView(tenantId, entity, ctx.keyCol(), e);
+        EntityScanContext ctx = resolveScanContext(entity,
+            "entity '" + entity + "' not found in EntityRegistry — cannot rebuild search index " + index);
+        String sql = buildScanSql(entity, manifest, ctx.resolutionMode(), ctx.matchColumns(), ctx.keyCol());
+        readView(tenantId, entity, ctx, () -> {
+            try (Connection c = readonlyDs.getConnection()) {
+                TenantRlsScope.applyTo(c, tenantId);
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setFetchSize(SCAN_BATCH_SIZE);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        drainAndUpsert(rs, manifest.returnableFields(), ctx.resolutionMode(), ctx.matchColumns(),
+                            ctx.keyCol(), tenantId, index, sink, gen, runId);
                     }
-                    return null;
                 }
-            }));
+                return null;
+            }
+        });
+    }
+
+    /** {@code read}, in a transaction of its own under the tenant; a failure the view's age explains is said as such. */
+    private <T> T readView(long tenantId, String entity, EntityScanContext ctx, Callable<T> read) {
+        return TenantScope.get(tenantId, () -> {
+            try {
+                return QuarkusTransaction.requiringNew().timeout(rebuildScanTimeoutSeconds).call(read);
+            } catch (RuntimeException e) {   // its transaction is over, and its connection back in the pool
+                throw explainUnreadableView(tenantId, entity, ctx.keyCol(), e);
+            }
+        });
     }
 
     /** One (tenant, index) scan's own entity-mode derivation — shared by {@link #scanAndUpsert} (full
@@ -818,21 +826,23 @@ public class SearchProjectionWorker {
      * "column _canonical_key does not exist": a message about SQL and a column the installer never wrote.
      * Only that case — an undefined column that IS the key column — is turned into the gesture that fixes
      * it; any other undefined column stays what the database said, so a different mistake is never
-     * mislabelled as this one. The failed statement has aborted the scan's own transaction, hence the
-     * probe on a connection of its own; if it cannot tell, the original failure stands.
+     * mislabelled as this one. Asked once the read's transaction is over (#2980): inside it, this datasource gives the
+     * connection whose transaction the failed statement aborted, and a second one may never come. If it cannot tell, the
+     * original failure stands.
      */
-    private Exception explainUnreadableView(long tenantId, String entity, String keyCol, SQLException failure) {
-        if (!"42703".equals(failure.getSQLState())) return failure;
-        try (Connection c = readonlyDs.getConnection()) {
-            // Like every raw read on this datasource: the tenant bound and an empty search_path. The caller is
-            // still inside the scan's JTA transaction, which is what applyTo requires.
-            TenantRlsScope.applyTo(c, tenantId);
-            if (Jdbc.exists(c, "SearchProjectionWorker.explainUnreadableView",
-                    "SELECT 1 FROM pg_attribute WHERE attrelid = ?::regclass AND attname = ? AND attnum > 0 AND NOT attisdropped",
-                    ps -> { ps.setString(1, EntityViewCompiler.viewName(entity)); ps.setString(2, keyCol); })) {
-                return failure; // the key column is there: another column is what is missing
-            }
-        } catch (SQLException | RuntimeException probe) { // RuntimeException: the probe's own Jdbc failure
+    private RuntimeException explainUnreadableView(long tenantId, String entity, String keyCol, RuntimeException failure) {
+        if (!"42703".equals(Jdbc.sqlStateOf(failure))) return failure;
+        try {
+            boolean held = QuarkusTransaction.requiringNew().call(() -> {
+                try (Connection c = readonlyDs.getConnection()) {
+                    TenantRlsScope.applyTo(c, tenantId);   // as every raw read on this datasource
+                    return Jdbc.exists(c, "SearchProjectionWorker.explainUnreadableView",
+                        "SELECT 1 FROM pg_attribute WHERE attrelid = ?::regclass AND attname = ? AND attnum > 0 AND NOT attisdropped",
+                        ps -> { ps.setString(1, EntityViewCompiler.viewName(entity)); ps.setString(2, keyCol); });
+                }
+            });
+            if (held) return failure; // the key column is there: another column is what is missing
+        } catch (RuntimeException probe) { // the probe's own failure, or its transaction's
             return failure;
         }
         return new IllegalStateException("entity '" + entity + "' cannot be indexed: its view has no \"" + keyCol
@@ -1171,18 +1181,16 @@ public class SearchProjectionWorker {
      */
     private Map<String, ProjectionDocument> readBatch(long tenantId, String entity, SearchIndexManifest manifest,
                                                         List<String> canonicalKeys) {
-        return TenantScope.get(tenantId, () -> QuarkusTransaction.requiringNew().timeout(rebuildScanTimeoutSeconds).call(() -> {
-            EntityScanContext ctx = resolveScanContext(entity,
-                "entity '" + entity + "' not found in EntityRegistry — cannot catch up search index");
-            String sql = buildBatchSql(entity, manifest, ctx.resolutionMode(), ctx.matchColumns(), ctx.keyCol());
-
+        EntityScanContext ctx = resolveScanContext(entity,
+            "entity '" + entity + "' not found in EntityRegistry — cannot catch up search index");
+        String sql = buildBatchSql(entity, manifest, ctx.resolutionMode(), ctx.matchColumns(), ctx.keyCol());
+        return readView(tenantId, entity, ctx, () -> {
             try (Connection c = readonlyDs.getConnection()) {
                 TenantRlsScope.applyTo(c, tenantId);
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     // #966: never a server-named statement. From its 10th execution on one connection PostgreSQL
                     // would switch it to a generic plan, whose ANY($1) array is not hashed — 500 comparisons per
-                    // source row, ~17x a custom plan. An unnamed statement is planned with its bound array every time
-                    // (a SET LOCAL plan_cache_mode would need a real transaction, which %test's readonly lacks).
+                    // source row, ~17x a custom plan. An unnamed statement is planned with its bound array every time.
                     ps.unwrap(PGStatement.class).setPrepareThreshold(0);
                     ps.setArray(1, c.createArrayOf("text", canonicalKeys.toArray()));
                     try (ResultSet rs = ps.executeQuery()) {
@@ -1194,11 +1202,9 @@ public class SearchProjectionWorker {
                         }
                         return byKey;
                     }
-                } catch (SQLException e) {
-                    throw explainUnreadableView(tenantId, entity, ctx.keyCol(), e);
                 }
             }
-        }));
+        });
     }
 
     // -------------------------------------------------------------------------------------------

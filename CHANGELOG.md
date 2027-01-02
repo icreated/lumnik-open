@@ -7,6 +7,47 @@ Releases 1.1–1.3 existed upstream and were never published here — absent, no
 This file lists only what ships in this repository. Closed modules (the RAG store, the langchain4j
 binding, the Kafka connector, SCIM) are not part of it, and changes to them do not appear here.
 
+## v1.29.0 — 2027-01-02
+
+Fixes: the last part of what we found by playing the documentation on a real hub. A view gives one tenant, whoever reads it. What can
+never arrive is said when you ask for it. A corrected file is computed at once. A cancel works with several hubs. Two database
+migrations. `lm` 1.25.0.
+Read **Before you upgrade** first: the upgrade guide (`docs/operations/upgrade.md`) has each gesture.
+
+### Before you upgrade
+- **If a tool reads `connector.v_*` or `connector.metric_*` as `lumnik_admin`,** make it run `SET app.current_tenant = '1'` first, with
+  your tenant id. Without it, the views give no row.
+- **If a connector archives its files in the folder it reads,** give it another archive folder. It stops archiving until then.
+- **Look at your mail rules** with `lm notify list`. A rule with two addresses never sent a mail: add one rule per address.
+- **If an entity has a column name over 63 bytes,** shorten it: its next `lm apply` is refused.
+- **Install the new `lm` with the hub.**
+
+### Added
+- **The hub says how many views are left to bring up to date** after the upgrade, `views` in `GET /api/platform/health`.
+- **A page to start from** on users, roles and scopes.
+
+### Changed
+- **The views give the rows of one tenant,** the one the connection names, to `lumnik_admin` too.
+- **A mail rule takes one address.**
+- **The table of a CSV or JDBC connector, or an entity column, over 63 bytes** is refused, with the field to change.
+- **A workflow's `dormancy.after`** takes nine digits at most.
+
+### Fixed
+- **A mail rule or a webhook on an event that does not exist** warns when you add it.
+- **A full refresh that was refused** fails again when its file is gone. It ended `Completed`.
+- **SOAP and XML sources** read a last-page flag written `1` or `0`, and a list with no row.
+- **`lm run cancel` works with several hubs** on one database.
+- **After a failed computation, a corrected file is computed at once.** It waited up to an hour.
+- **On a source of one file,** `lm run accept-loss` on the last run is enough.
+- **A figure too large to compute** says so.
+- **Applying a disabled process or workflow** says that it is still off.
+- **On S3, a cut at the end of an upload** no longer ends in `collision` when the file is the run's own. Give the account `s3:GetObject`.
+- **A start after an interrupted upgrade** waits for the migration left running. It stopped on `deadlock detected`.
+- **`lm rag reindex`** fails and says that this edition has no AI module. It answered yes and did nothing.
+
+### Documentation
+- The sentences we found wrong are corrected, with real terminals.
+
 ## v1.28.0 — 2027-01-01
 
 Fixes: the third part of what we found by playing the documentation on a real hub. A hub started with the wrong key says which one. A

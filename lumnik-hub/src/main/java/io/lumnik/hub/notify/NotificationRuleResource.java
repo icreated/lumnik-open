@@ -1,5 +1,6 @@
 package io.lumnik.hub.notify;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.lumnik.common.security.RequiresPermission;
 import io.lumnik.common.tenant.CallerBound;
 import io.lumnik.common.text.Text;
@@ -7,11 +8,13 @@ import io.lumnik.hub.api.ApiErrors;
 import io.lumnik.common.security.TenantWide;
 import io.lumnik.hub.connector.mapping.writer.DynamicTableRegistry;
 import io.lumnik.hub.event.EventPatterns;
+import io.lumnik.hub.event.EventRegistry;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.identity.KnownKeysOnly;
 import io.quarkus.qute.Engine;
 import io.quarkus.resteasy.reactive.jackson.CustomDeserialization;
+import io.vertx.ext.mail.mailencoder.EmailAddress;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -55,12 +58,18 @@ public class NotificationRuleResource {
     @Inject NotificationRuleRepository repo;
     @Inject Engine qute;
     @Inject DynamicTableRegistry tables;
+    @Inject EventRegistry events;
 
     public record RuleDto(Long id, String eventPattern, String entityFilter,
-                          String recipient, String template, boolean enabled) {
+                          String recipient, String template, boolean enabled,
+                          @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings) {
         static RuleDto from(NotificationRule r) {
+            return from(r, List.of());
+        }
+
+        static RuleDto from(NotificationRule r, List<String> warnings) {
             return new RuleDto(r.getId(), r.getEventPattern(), r.getEntityFilter(),
-                r.getRecipient(), r.getTemplate(), r.isEnabled());
+                r.getRecipient(), r.getTemplate(), r.isEnabled(), warnings);
         }
     }
 
@@ -90,6 +99,8 @@ public class NotificationRuleResource {
             return ApiErrors.badRequest(badPattern);
         if (Text.blank(in.recipient()))
             return ApiErrors.badRequest("recipient is required");
+        if (!isOneAddress(in.recipient().strip()))
+            return ApiErrors.badRequest("recipient must be one address (adv@example.com): add one rule per recipient");
         ApiErrors.requireLength("eventPattern", in.eventPattern().strip(), 120);
         ApiErrors.requireLength("recipient", in.recipient().strip(), 320);
         String template = Text.blank(in.template())
@@ -127,7 +138,34 @@ public class NotificationRuleResource {
         r.setTemplate(template);
         r.setEnabled(in.enabled() == null || in.enabled());
         repo.persist(r);
-        return Response.status(201).entity(RuleDto.from(r)).build();
+        return Response.status(201).entity(RuleDto.from(r, neverMailed(r.getEventPattern()))).build();
+    }
+
+    /** What the answer says of a rule no mail can come of (#2896). */
+    private List<String> neverMailed(String pattern) {
+        // EmailConsumer mails no news of a mail given up: a rule on it alone is silent for ever
+        String givenUp = NotificationDeliveries.GIVEN_UP_EVENT;
+        if (pattern.equals(givenUp))
+            return List.of("no mail ever leaves for '" + givenUp + "': a mail given up is told to a webhook"
+                + " (lm integration add), never by mail");
+        if (EventPatterns.matches(pattern, givenUp))
+            return List.of("'" + pattern + "' reaches " + givenUp + ", which is never mailed: a webhook carries it"
+                + " (lm integration add). The rule mails only what a hook of yours publishes under this name");
+        return events.nothingPublishes(pattern).stream().toList();
+    }
+
+    /**
+     * Whether {@code recipient} is what the mailer sends to, read by the mailer's own class (#2896): one address, with or
+     * without a name ({@code ADV <adv@example.com>}). That class lets a line break through in the name, and a second
+     * {@code @}, as in {@code a@b;c@d}.
+     */
+    private static boolean isOneAddress(String recipient) {
+        if (recipient.chars().anyMatch(Character::isISOControl)) return false;
+        try {
+            return new EmailAddress(recipient).getEmail().chars().filter(c -> c == '@').count() == 1;
+        } catch (IllegalArgumentException notAnAddress) {
+            return false;
+        }
     }
 
     @DELETE @Path("/{id}")

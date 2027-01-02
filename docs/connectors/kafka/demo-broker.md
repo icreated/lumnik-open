@@ -81,11 +81,13 @@ or `feed --topic acme.partners-trimmed`, `verify` reports `acme.partners-trimmed
 python3 docs/connectors/kafka/demo/acme-topics.py reset
 ```
 
-**Reset the hub's cursors too.** With the old cursor, a run on a refilled topic reads nothing and
-completes. After `reset`, for each connector to read from the start:
+**Delete the connectors too.** The refilled topics hold new messages: read again, they would land beside the rows already
+there. After `reset`, for each connector to read from the start:
 
 ```bash
-lm endpoint reset-cursor <connector>/default
+lm connector delete <connector>
+lm apply -f <its manifest>
+lm connector run <connector>
 ```
 
 !!! note "`host.docker.internal:29092`, not `localhost:19092`"

@@ -12,7 +12,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,6 +131,7 @@ class ViewDetailReaderIT {
         "char(10), P-1, P-1",
         "boolean, true, true",
         "timestamptz, infinity, infinity",
+        "timestamp, 2026-07-01 08:00:00, 2026-07-01T08:00:00Z",   // served in UTC, whatever zone this JVM is in
         "text, 2026-07-01 10:00, 2026-07-01 10:00",
     })
     @Transactional
@@ -156,13 +156,5 @@ class ViewDetailReaderIT {
         ViewDetailReader.DetailRead r = reader.read(1L, new ResolvedView("Typed", "connector.t_view_detail_typed", List.of(
             new ResolvedView.Column("k", "K", "text"), new ResolvedView.Column("name", "Name", "text"))), key);
         assertThat(r.rows()).singleElement().satisfies(row -> assertThat(row.values().get(1)).isEqualTo(name));
-    }
-
-    @Test
-    @Transactional
-    void aRecordOpensByATimestampWithoutAZone() {
-        // served as an instant, read in the JVM's zone, which is the session's too
-        aRecordOpensByTheValueItsRowWasServedWith("timestamp", "2026-07-01 08:00:00",
-            Timestamp.valueOf("2026-07-01 08:00:00").toInstant().toString());
     }
 }

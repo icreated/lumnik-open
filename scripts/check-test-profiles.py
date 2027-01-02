@@ -53,7 +53,6 @@ PROFILES = {
     "lumnik-hub/AiDisabledAuthClosedIT.Profile": "AI off AND real auth: the AI doors close before the role gate",
     "lumnik-hub/RealAnalyticModelProfile": "the global @Analytic mock off, a real model answers (manual lane)",
     "lumnik-hub/HnswFilteredRecallClosedIT.HnswPlanProfile": "RLS + enable_sort=off on every connection, to force the HNSW plan",
-    "lumnik-hub/ReadonlyTransactionsProfile": "readonly datasource enlisted in JTA, as in production (%test disables it)",
     "lumnik-hub/EntityResolutionPassPaginationIT.SmallBatch": "resolution batch size 2, to cross a page boundary with a few rows",
     "lumnik-hub/EntitySnapshotDownloadTimeoutIT.Profile": "snapshot timeout 2 s, to reach the timeout",
     "lumnik-hub/RateLimitFilterIT.Profile": "2 requests a minute on view-generate, to reach the limit",

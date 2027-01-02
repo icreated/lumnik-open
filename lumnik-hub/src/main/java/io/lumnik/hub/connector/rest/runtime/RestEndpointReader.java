@@ -415,9 +415,13 @@ public class RestEndpointReader implements ItemReader<Map<String, Object>> {
      * The {@code response_path} hint drives the force-list (single element → singleton list).
      */
     static BodyParser bodyParserFor(Map<String, Object> cfg) {
-        String responsePath = str(mapConfig(cfg, "pagination").get("response_path"));
-        if (isSoapEndpoint(cfg)) return new XmlBodyParser(responsePath);
-        return "xml".equals(str(cfg.get("response_format"))) ? new XmlRestBodyParser(responsePath) : JsonBodyParser.INSTANCE;
+        Map<String, Object> pagination = mapConfig(cfg, "pagination");
+        String responsePath = str(pagination.get("response_path"));
+        List<String> named = pagination.values().stream().map(RestEndpointReader::str)
+            .filter(path -> path != null && path.startsWith("$.") && !path.equals(responsePath))
+            .map(path -> path.replaceAll("\\['([^']*)'\\]", ".$1")).toList();   // an attribute: $.rows['@count']
+        if (isSoapEndpoint(cfg)) return new XmlBodyParser(responsePath, named);
+        return "xml".equals(str(cfg.get("response_format"))) ? new XmlRestBodyParser(responsePath, named) : JsonBodyParser.INSTANCE;
     }
 
     /**

@@ -120,7 +120,7 @@ class EntityConflictsIT {
       st.execute("DELETE FROM connector.entity_manifest WHERE name IN ('conflictprobe', 'brokenfirst', 'resolvedprobe')");
     }
     registry.remove("DefectProbe");
-    registry.remove("CommitBomb");
+    SharedEntities.remove("CommitBomb");
   }
 
   @Test
@@ -338,7 +338,7 @@ class EntityConflictsIT {
       st.execute("CREATE VIEW connector.\"v_commitbomb\" AS SELECT 'k'::text AS code, connector.f_commit_bomb() AS _conflicts");
       st.execute("GRANT SELECT ON connector.\"v_commitbomb\" TO lumnik_app");
     }
-    registry.put(new EntityManifest("Entity", "CommitBomb", null, List.of("code"), List.of(), List.of(), null, null, null), null);
+    SharedEntities.store("kind: Entity\nname: CommitBomb\nmatch: [code]\nsources:\n  - table: t_commit_bomb\n    map: { n: code }\n", null);
 
     given().headers(TestIdentity.tenantAndUser(1))
         .when().get("/api/entities/conflicts?limit=1000")

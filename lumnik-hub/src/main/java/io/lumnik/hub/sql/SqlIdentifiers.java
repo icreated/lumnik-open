@@ -3,6 +3,7 @@ package io.lumnik.hub.sql;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -39,6 +40,11 @@ public final class SqlIdentifiers {
      */
     public static String quoteLiteral(String s) {
         return "'" + s.replace("'", "''") + "'";
+    }
+
+    /** The text of a {@code LIKE} pattern that finds {@code s} itself: its {@code \}, {@code %} and {@code _} escaped. */
+    public static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     /**
@@ -114,6 +120,21 @@ public final class SqlIdentifiers {
 
     /** NAMEDATALEN - 1: the most bytes Postgres keeps of a name. */
     public static final int MAX_NAME_BYTES = 63;
+
+    /**
+     * Why {@code name} cannot be a table's or a column's, when PostgreSQL would cut it (#2893): what reads it back by its
+     * whole name finds nothing, and two that begin alike are one. Empty when it is kept whole.
+     */
+    public static Optional<String> cut(String name) {
+        int bytes = name.getBytes(StandardCharsets.UTF_8).length;
+        return bytes <= MAX_NAME_BYTES ? Optional.empty()
+            : Optional.of("has " + bytes + " bytes, and PostgreSQL keeps " + MAX_NAME_BYTES + " of a name");
+    }
+
+    /** {@link #cut} of the table a connector writes, {@code connector.t_<name>}. */
+    public static Optional<String> cutHubTable(String name) {
+        return cut("t_" + name).map(why -> "it names the hub table connector.t_" + name + ", which " + why);
+    }
 
     /** The columns PostgreSQL keeps in every table for itself: no table can have one of its own by that name. */
     public static final Set<String> OF_EVERY_TABLE = Set.of("tableoid", "xmin", "cmin", "xmax", "cmax", "ctid");

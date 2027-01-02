@@ -1,11 +1,9 @@
 package io.lumnik.hub.sql;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -15,11 +13,8 @@ import java.sql.SQLException;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The %test profile pins {@code readonly.jdbc.transactions=DISABLED}, so every other test
- * exercises {@link TenantRlsScope} on a NON-enlisted connection — a posture production never
- * has. {@link ReadonlyTransactionsProfile} re-enables JTA enlistment for the readonly datasource, which is exactly
- * how the four production callers (view render/detail, workflow data-truth, ask execution)
- * reach it.
+ * {@link TenantRlsScope} on a connection enlisted in the JTA transaction, as its callers (view
+ * render/detail, workflow data-truth, ask execution) reach it.
  *
  * <p>Pinned here because Agroal (Quarkus 3.33) refuses {@code setReadOnly} on an enlisted
  * connection — a refusal every monorepo gate missed and the open-edition OTK publish proof
@@ -28,7 +23,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * discarded {@code SET LOCAL} is the cross-tenant failure this class exists to prevent).
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class TenantRlsScopeEnlistedIT {
 
     @Inject

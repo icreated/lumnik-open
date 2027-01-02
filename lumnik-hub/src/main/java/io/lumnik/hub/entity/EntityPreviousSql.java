@@ -87,7 +87,7 @@ final class EntityPreviousSql {
                                 String columns, String only, String alias) {
     String rel = EntityViewCompiler.SCHEMA + "." + quoteIdent(s.table());
     String by = quoteIdent(s.latestBy());
-    String key = sameKey(m, sources, s);
+    String key = sameKey(m, sources, s) + EntityViewCompiler.ownRows(s.table(), sources, " AND ", "");
     String window = window(ClockOperand.ago(s.previous()));
     String span = span(ClockOperand.ago(s.previous()), window);
     // unqualified, a physical column is the innermost relation's: the row read, then the latest of its key

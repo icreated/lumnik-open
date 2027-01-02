@@ -11,6 +11,8 @@ type NotificationRule struct {
 	Recipient    string `json:"recipient"`
 	Template     string `json:"template"`
 	Enabled      bool   `json:"enabled"`
+	// Warnings: why nothing may ever come of the rule (#2896). Said when it is added, never on a list.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type NotificationRuleCreate struct {

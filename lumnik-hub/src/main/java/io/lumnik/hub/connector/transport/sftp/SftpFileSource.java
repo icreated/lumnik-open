@@ -3,6 +3,7 @@ package io.lumnik.hub.connector.transport.sftp;
 import io.lumnik.hub.connector.Globs;
 import io.lumnik.hub.connector.runtime.RunFailureText;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
+import io.lumnik.hub.connector.transport.ArchiveReadAgainException;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.connector.transport.SeekableSource;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -353,8 +355,9 @@ public class SftpFileSource implements FileSource, SeekableSource {
                 case LEAVE -> {}
                 case DELETE -> sftp.remove(file.path());
                 case MOVE -> {
-                    String archive = (String) cfg.getOrDefault("archive_path", "/archive/");
-                    String newPath = archive + (archive.endsWith("/") ? "" : "/") + file.archivedName();
+                    String archive = (String) cfg.getOrDefault("archive_path", ARCHIVE_PATH);
+                    String newPath = archivedPath(archive, file);
+                    if (lists(pathGlob, newPath)) throw new ArchiveReadAgainException();
                     mkdirs(parentDir(newPath));
                     sftp.rename(file.path(), newPath);
                 }
@@ -365,6 +368,24 @@ public class SftpFileSource implements FileSource, SeekableSource {
             closeIfInterrupted(e);
             throw new RuntimeException("SFTP markProcessed failed for " + file.path(), e);
         }
+    }
+
+    /** Where a file is archived when {@code archive_path} says nothing. */
+    public static final String ARCHIVE_PATH = "/archive/";
+
+    /** The path {@code file} is archived under, in the folder {@code archive}. */
+    public static String archivedPath(String archive, FileDescriptor file) {
+        return archive + (archive.endsWith("/") ? "" : "/") + file.archivedName();
+    }
+
+    /** Whether a source of {@code pathGlob} lists {@code path}: one folder is listed, not those below it. */
+    public static boolean lists(String pathGlob, String path) {
+        return folder(path).equals(folder(pathGlob))
+            && Globs.toPattern(pathGlob.substring(pathGlob.lastIndexOf('/') + 1)).matcher(path.substring(path.lastIndexOf('/') + 1)).matches();
+    }
+
+    private static Path folder(String path) {
+        return Path.of(path.substring(0, path.lastIndexOf('/') + 1)).normalize();
     }
 
     private void mkdirs(String path) throws IOException {

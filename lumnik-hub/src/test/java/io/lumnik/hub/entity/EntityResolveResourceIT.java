@@ -1,11 +1,13 @@
 package io.lumnik.hub.entity;
 
 import io.agroal.api.AgroalDataSource;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +26,6 @@ import static io.restassured.RestAssured.given;
 class EntityResolveResourceIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;
-  @Inject EntityRegistry registry;
 
   private static final String TABLE = "t_res_resolve_it_erp";
 
@@ -63,8 +64,13 @@ class EntityResolveResourceIT {
           + "\"CUSTOMER_ID\" text, \"EMAIL_COL\" text)");
       st.execute("DELETE FROM core.entity_identity WHERE entity_type = 'resresolveit'");
     }
-    registry.put(new EntityManifestParser().parse(RESOLUTION_MANIFEST), null);
-    registry.put(new EntityManifestParser().parse(MATCH_MANIFEST), null);
+    SharedEntities.store(RESOLUTION_MANIFEST, null);
+    SharedEntities.store(MATCH_MANIFEST, null);
+  }
+
+  @AfterEach
+  void removeEntities() {
+    SharedEntities.remove("ResResolveIt", "ResResolveItMatch");
   }
 
   @Test

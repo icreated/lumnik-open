@@ -873,6 +873,7 @@ public class DynamicTableWriter {
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
         if (live != null) gate.hold(c, tenantId, fqnUnquoted(spec), live);
+        takeRowsHeldByContent(c, spec, sys, tenantId);
         int[] counts;
         try (PreparedStatement ps = c.prepareStatement(sql)) {
           for (int r = 0; r < rows.size(); r++) {
@@ -938,6 +939,7 @@ public class DynamicTableWriter {
     try {
       return Jdbc.transaction(adminDs, "DynamicTableWriter.insertRows", c -> {
         gate.hold(c, tenantId, fqn, emission);
+        takeRowsHeldByContent(c, spec, sys, tenantId);
         // skipped = dropped intra-chunk dups + each sub-batch's conflicts (uniques that didn't come back).
         Written total = new Written(0, droppedDups);
         List<String> left = new ArrayList<>();
@@ -959,6 +961,32 @@ public class DynamicTableWriter {
     } catch (RuntimeException e) {
       throw refused(spec, tenantId, "DynamicTableWriter.insertRows", e);
     }
+  }
+
+  /** Not a column: the hash a row was written under before its source named it ({@link SourceIdentity#mayBeHeldByContent}). */
+  static final String CONTENT_HASH = "_content_hash";
+
+  /**
+   * #2891: the rows written when messages were known by their content, given to the messages read again. Equal messages had
+   * made one row: the first of them takes it, its name written in the row's place of the content, and the others land as the
+   * rows they are. One statement in the chunk's own transaction, and a message whose row is there already takes none: a chunk
+   * read again, after an interruption or another reset, changes nothing.
+   */
+  private static void takeRowsHeldByContent(Connection c, MappingTarget.Table spec, List<Map<String, Object>> sys, long tenantId) {
+    List<Map<String, Object>> asked = sys.stream().filter(s -> s.containsKey(CONTENT_HASH)).toList();
+    if (asked.isEmpty()) return;
+    String table = fqn(spec);
+    Jdbc.update(c, "DynamicTableWriter.takeRowsHeldByContent", "UPDATE " + table + " held SET _row_hash = first.name FROM ("
+        + "SELECT DISTINCT ON (content) content, name FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS asked(content, name, at) "
+        + "WHERE NOT EXISTS (SELECT 1 FROM " + table + " there WHERE there.tenant_id = ? AND there._row_hash = asked.name) "
+        + "ORDER BY content, at) first "
+        + "WHERE held.tenant_id = ? AND held._source = ? AND held._row_hash = first.content", ps -> {
+          ps.setArray(1, c.createArrayOf("text", asked.stream().map(s -> s.get(CONTENT_HASH)).toArray()));
+          ps.setArray(2, c.createArrayOf("text", asked.stream().map(s -> s.get(ROW_HASH)).toArray()));
+          ps.setLong(3, tenantId);
+          ps.setLong(4, tenantId);
+          ps.setString(5, sourceOf(sys));
+        });
   }
 
   private static final String DATATYPE_MISMATCH = "42804";

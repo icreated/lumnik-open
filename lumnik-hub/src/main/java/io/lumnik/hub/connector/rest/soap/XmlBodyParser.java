@@ -16,6 +16,7 @@ import io.lumnik.hub.connector.rest.runtime.BodyParser;
 
 import javax.xml.stream.XMLInputFactory;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -47,9 +48,12 @@ public final class XmlBodyParser implements BodyParser {
     }
 
     private final String responsePath;
+    private final Collection<String> named;
 
-    public XmlBodyParser(String responsePath) {
+    /** @param named the paths the manifest names beside {@code responsePath}: {@link DottedPath#emptyList} */
+    public XmlBodyParser(String responsePath, Collection<String> named) {
         this.responsePath = responsePath;
+        this.named = named;
     }
 
     @Override
@@ -59,14 +63,15 @@ public final class XmlBodyParser implements BodyParser {
         // it needs is the one every request shape needs — so it is read from the shared guard rather
         // than kept as a second copy that could drift from it.
         ResponseStatusGuard.refuseNonSuccess(raw);
-        return raw.withJson(body -> {
+        return raw.withXml(body -> {
+            if (Text.blank(body)) return JsonNodeFactory.instance.objectNode();   // no answer, never an empty list
             JsonNode tree = strippedTree(body);
             if (tree == null) {
                 // the Content-Type, never the body nor the parser's text, which the run showed (#2680), as XmlRestBodyParser
                 throw new ConnectorException("SOAP response is not valid XML (" + raw.contentTypeLabel() + ")");
             }
             if (tree instanceof ObjectNode obj) DottedPath.forceList(obj, responsePath);
-            return tree;
+            return DottedPath.emptyList(tree, responsePath, named);
         });
     }
 

@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import io.lumnik.hub.testsupport.TenantReads;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
@@ -121,7 +122,7 @@ class EntityJoinLookupMaterializedIT {
    * PR #872).
    */
   private long countMatches(String whereClause) throws Exception {
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery(
              "SELECT count(*) FROM connector.\"v_productwithcategory\" " + whereClause)) {
       rs.next();
@@ -142,8 +143,7 @@ class EntityJoinLookupMaterializedIT {
         .isEqualTo(expectedMatchedRows);
 
     String json;
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement()) {
-      c.setAutoCommit(false);
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement()) {
       // The worst case the planner could be pushed into, not the one it happens to pick today.
       st.execute("SET LOCAL enable_hashjoin = off");
       st.execute("SET LOCAL enable_mergejoin = off");

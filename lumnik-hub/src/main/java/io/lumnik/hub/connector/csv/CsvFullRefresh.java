@@ -1,12 +1,15 @@
 package io.lumnik.hub.connector.csv;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import io.lumnik.hub.connector.api.types.ConnectorCursor;
 import io.lumnik.hub.connector.api.types.StreamEnd;
 import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
 import io.lumnik.hub.connector.mapping.writer.RefreshStage;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -151,11 +154,22 @@ public final class CsvFullRefresh {
       + "parts of two versions — nothing was removed. The next run reads it again in full.";
 
   /**
-   * The file a stopped run left half-read is not there (#2756): the run fails, since read as "no file" it would end
-   * Completed with the interrupted refresh never done. Nothing is lost, and nothing to reset once the file is back.
+   * The position of a file a run read whole and did not publish, a guard having refused it (#2892): read again from its first
+   * row, as with no position, and waited for when it is gone ({@link #goneUnpublished}).
    */
-  static ConnectorException goneHalfRead(String file) {
-    return new ConnectorException("csv-file: " + file + " is gone, and the last run stopped before its end: the table "
+  static final ConnectorCursor REFUSED = new ConnectorCursor(JsonNodeFactory.instance.objectNode().put("refused", true), Instant.EPOCH);
+
+  static boolean refused(ConnectorCursor cursor) {
+    return !cursor.isEmpty() && cursor.value().path("refused").asBoolean();
+  }
+
+  /**
+   * The file a stopped run left half-read (#2756), or a refused one did not publish (#2892), is not there: the run fails,
+   * since read as "no file" it would end Completed with that refresh never done. Nothing is lost, and nothing to reset once
+   * the file is back.
+   */
+  static ConnectorException goneUnpublished(String file) {
+    return new ConnectorException("csv-file: " + file + " is gone, and the last run did not publish it: the table "
         + "still holds the version before. Put the file back and run again. If it will not come back, reset the "
         + "endpoint's cursor (lm endpoint reset-cursor <connector>/<endpoint>).");
   }

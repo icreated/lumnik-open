@@ -47,6 +47,22 @@ class CsvFileConnectorValidatorTest {
     }
 
     /**
+     * #2893: the table is named after the connector. At 62 characters it was created under a name cut to 63, and every run
+     * looked for the whole one: "an internal step failed". Measured on the table's name.
+     */
+    @ParameterizedTest
+    @CsvSource({"61, true", "62, false"})
+    void aNameThatMakesATableNamePostgresCuts_isRefused(int length, boolean valid) throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-local-valid.yaml");
+        ((ObjectNode) doc.path("metadata")).put("name", "a" + "-b".repeat(30) + "b".repeat(length - 61));
+        ValidationResult r = service.validate(doc);
+        assertEquals(valid ? List.of() : List.of("metadata.name"), r.errors().stream().map(ValidationError::path).toList(),
+            () -> "got: " + r.errors());
+        if (!valid) assertTrue(r.errors().get(0).message().endsWith("which has 64 bytes, and PostgreSQL keeps 63 of a name"),
+            () -> "got: " + r.errors());
+    }
+
+    /**
      * #2001: a local path is relative to its tenant's folder; an absolute one is refused at apply, as the run refuses
      * it — by its form, with the run's words; one that is not a path at all too. A relative one passes.
      */
@@ -888,6 +904,17 @@ class CsvFileConnectorValidatorTest {
     }
 
     /** #2270 review: an s3 source reads every object under a prefix, never one key: not one state, yet. */
+    /** #2888: every default of s3 puts the archive under the prefix read. The cases are ArchiveUnderTheSourceTest's. */
+    @Test void s3_archivedWithEveryDefault_isRefused() throws Exception {
+        ObjectNode doc = (ObjectNode) load("csv-s3-valid.yaml");
+        ObjectNode spec = (ObjectNode) doc.path("spec");
+        spec.put("after_process", "archive");
+        ((ObjectNode) spec.path("transport")).remove(List.of("prefix", "archive_prefix", "archive_bucket"));
+        ValidationResult r = service.validate(doc);
+        assertEquals(List.of("spec.transport.archive_prefix"), r.errors().stream().map(ValidationError::path).toList(),
+            () -> "got: " + r.errors());
+    }
+
     @Test void snapshot_onS3_isRefused() throws Exception {
         ObjectNode doc = (ObjectNode) load("csv-s3-valid.yaml");
         ((ObjectNode) doc.path("spec")).putObject("refresh").put("snapshot", true);

@@ -3,7 +3,6 @@ package io.lumnik.hub.search.contract;
 import io.lumnik.hub.auth.NoBypassOidcProfile;
 import io.quarkus.test.junit.QuarkusTestProfile;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -33,15 +32,6 @@ public class SearchProviderContractRlsProfile implements QuarkusTestProfile {
 
     @Override
     public Map<String, String> getConfigOverrides() {
-        Map<String, String> overrides = new HashMap<>(new NoBypassOidcProfile().getConfigOverrides());
-        // RlsEnforcedProfile's own javadoc explains why: the readonly datasource's %test-only
-        // jdbc.transactions=DISABLED pin is harmless only when the plain DevServices container
-        // connects as an RLS-bypassing owner. Once this profile's resource connects it as the
-        // genuine non-owner lumnik_readonly role instead, DISABLED would silently unbind the tenant
-        // (TenantRlsScope.applyTo) and every RLS-scoped readonly read — SearchProjectionWorker's
-        // rebuild scan and catch-up batch read both go through readonlyDs — would fail closed
-        // (zero rows for every tenant) rather than proving real isolation.
-        overrides.put("quarkus.datasource.\"readonly\".jdbc.transactions", "enabled");
-        return overrides;
+        return new NoBypassOidcProfile().getConfigOverrides();
     }
 }

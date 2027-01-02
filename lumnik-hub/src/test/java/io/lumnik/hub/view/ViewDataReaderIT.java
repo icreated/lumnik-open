@@ -21,8 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * The reader's OWN logic — column projection, table resolution, ordering — read through the
  * readonly datasource. Tenant isolation (SET LOCAL app.current_tenant + empty search_path) is
  * copied verbatim from AskToSqlAgent.runReadOnly and covered there; in %test the readonly DS runs
- * as lumnik_app with transactions disabled, so SET LOCAL cannot be exercised end-to-end here (the
- * same reason RagChatAnalyticIT seeds a plain table). This IT asserts the reader's behavior
+ * as lumnik_app, which row-level security does not bind. This IT asserts the reader's behavior
  * through the query results — only the declared columns come back, ordered by the first one.
  */
 @QuarkusTest

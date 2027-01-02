@@ -148,9 +148,11 @@ public class MultiTargetWriter {
                                                          String source) {
     List<Map<String, Object>> systemContexts = new ArrayList<>(rows.size());
     for (var row : rows) {
-      String hash = keyed ? hasher.hashOfKeyedRow(row) : hasher.hash(row);
       Map<String, Object> sys = new HashMap<>();
-      sys.put("_row_hash", hash);
+      if (row instanceof SourceIdentity named) {   // #2891
+        sys.put("_row_hash", named.rowHash());
+        if (named.mayBeHeldByContent()) sys.put(DynamicTableWriter.CONTENT_HASH, hasher.hash(row));
+      } else sys.put("_row_hash", keyed ? hasher.hashOfKeyedRow(row) : hasher.hash(row));
       sys.put("_tenant", tenantId);
       sys.put("_run_id", runId);
       sys.put("_mapping", mappingId);

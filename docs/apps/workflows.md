@@ -97,7 +97,7 @@ The manifest is stored. The report says where the declaration and the data disag
 | `spec.on.key` | no (required by `dormancy` and `due`) | the business key linking a document's successive versions |
 | `spec.on.order` | no (required by `dormancy` on a fused view) | the column ordering a document's versions: a date, a timestamp, a number, or ISO 8601 text with `Z` or an offset — requires `spec.on.key`, [below](#the-current-version-speconorder) |
 | `spec.check.trigger` | no | `ingestion`: re-check the declaration after each completed run that writes `spec.on.table` — [below](#after-each-import-speccheck). The apply always checks; any other value is refused |
-| `spec.dormancy.after` | no (required by `dormancy`) | the sweep threshold, `[0-9]+[mhd]` (`30d`) — requires `spec.on.key`, and `spec.on.order` on a fused view |
+| `spec.dormancy.after` | no (required by `dormancy`) | the sweep threshold: a number of at most nine digits, then `m`, `h` or `d` (`30d`) — requires `spec.on.key`, and `spec.on.order` on a fused view |
 | `spec.dormancy.message` | no | the alert text, in the team's language: `{doc_key}`, `{state}`, `{state_label}`, `{since}`, `{first_observed_at}`, `{threshold}`, `{workflow}`; any other `{name}` is a column of `spec.on.table`, checked at apply when the table exists — [what a decision carries](#what-a-decision-carries). Absent: the English default [below](#the-alert-verbatim) |
 | `spec.dormancy.fields` | no | columns of `spec.on.table` sent in the payload's `fields` and not in the sentence (`[owner_email]`) |
 | `spec.due.column` | no (required by `due`) | the column whose date is the document's deadline — an ingest table or a fused view |
@@ -119,7 +119,7 @@ An unknown key is refused, at every level:
 
 ```
 $ lm workflow apply -f docs/apps/demo/workflows/67-refused-unknown-key.yaml
-Error: API error 400: unknown key(s) in the manifest: spec.after — kind:Workflow honors root {apiVersion, kind, metadata, spec}, metadata {name}, spec {check, dormancy, due, on, provenance, scope, states, transitions}, spec.on {column, key, order, table}, spec.check {trigger}, spec.dormancy {after, fields, message}, spec.due {column, fields, message, states, zone}, states[] {aliases, code, initial, label, terminal}, transitions[] {from, to}
+Error: API error 400: unknown key(s) in the manifest: spec.after — kind:Workflow honors root {apiVersion, kind, metadata, spec}, metadata {name}, spec {check, dormancy, due, entries, on, provenance, scope, states, transitions}, spec.on {column, key, order, table}, spec.check {trigger}, spec.dormancy {after, fields, message}, spec.due {column, fields, message, states, zone}, states[] {aliases, code, initial, label, terminal}, transitions[] {from, to}, entries[] {name, states}
 ```
 
 ### The scope must exist, the table need not
@@ -374,7 +374,7 @@ when. A scheduled sweep records each document's state from the moment lumnik sta
 and alerts when one has sat unmoved, in a non-terminal state, past the declared threshold.
 
 - Two fields switch it on: `spec.on.key` (`order_no` — links a document's successive rows) and
-  `spec.dormancy.after` (`30d`, any `[0-9]+[mhd]`).
+  `spec.dormancy.after` (`30d`, `12h`, `2m`).
 - The sweep runs every 15 minutes (`lumnik.workflow.sweep.every`,
   [Observability](../operations/observability.md#scheduled-background-work)).
 - **The clock starts at lumnik's first sighting**, not at the real stall: declare `after: 14d`
@@ -730,7 +730,7 @@ Error: API error 404: unknown workflow: acme-order-lifecycle
 ```
 
 - `disable` stops the sweep (no new alerts) and removes the lifecycle from chat. It keeps the
-  manifest and the tape. `enable` restores both.
+  manifest and the tape. `enable` restores both. Applied again while it is off, it stays off, and the apply says so.
 - On an entity's view, `enable` is refused, `409`, when the entity now joins a column the workflow
   watches from a metric, or declares it as a formula. Apply the workflow again on a column the rows
   hold.

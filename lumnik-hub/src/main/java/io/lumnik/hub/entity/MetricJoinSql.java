@@ -14,6 +14,7 @@ import io.lumnik.hub.tenant.ManifestOwner;
 
 import java.sql.Connection;
 import io.lumnik.hub.sql.JsonbSql;
+import io.lumnik.hub.sql.TenantRlsScope;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -251,8 +252,7 @@ public final class MetricJoinSql {
                 .append(windowed ? ", windows" : "")
                 .append(String.join("", ofTheGeneration))
                 .append(" FROM core.metric_generation WHERE metric = ").append(quoteLiteral(j.metric()))
-                .append(" AND current AND joinable AND tenant_id = NULLIF(current_setting('app.current_tenant', true), "
-                    + "'')::bigint) ").append(g).append(" ON true");
+                .append(" AND current AND joinable AND ").append(TenantRlsScope.OWN_ROWS).append(") ").append(g).append(" ON true");
             // the row's point, looked up by (generation, key) on the index: never the whole generation. Two points on
             // one key once canonical (1 and 1.0) read unknown, never the Entity's row twice; none, a group of nothing
             List<String> parts = new ArrayList<>();

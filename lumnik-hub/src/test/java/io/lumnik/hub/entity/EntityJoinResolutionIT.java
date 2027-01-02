@@ -1,5 +1,6 @@
 package io.lumnik.hub.entity;
 
+import io.lumnik.hub.testsupport.TenantReads;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agroal.api.AgroalDataSource;
@@ -147,7 +148,7 @@ class EntityJoinResolutionIT {
   void the_joined_view_still_carries_the_identity_and_resolution_columns() throws Exception {
     Fx f = fixture(850_105);
     Map<String, String> byProduct = new TreeMap<>();
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 850_105); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT product_id, _entity_id::text, _resolution FROM connector.\"v_"
              + f.entity().toLowerCase(Locale.ROOT) + "\"")) {
       while (rs.next()) byProduct.put(rs.getString(1), rs.getString(2) + "|" + rs.getString(3));

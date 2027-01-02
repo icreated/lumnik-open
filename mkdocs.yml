@@ -177,6 +177,7 @@ nav:
     - Email notifications: email.md
   - Choosing what your hub offers: choosing-what-your-hub-offers.md
   - Security:
+    - Users, roles, scopes — start here: security/start-here.md
     - Overview: security/index.md
     - Roles & permissions: security/role-management.md
     - Tenants, users & scopes: security/identity-admin.md

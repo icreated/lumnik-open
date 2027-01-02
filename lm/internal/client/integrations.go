@@ -23,6 +23,8 @@ type Integration struct {
 	Waiting          *int64     `json:"waiting,omitempty"`
 	WaitingSince     *time.Time `json:"waitingSince,omitempty"`
 	WaitingDroppedAt *time.Time `json:"waitingDroppedAt,omitempty"`
+	// Warnings: the event types nothing publishes (#2896). Said when the target is registered, never on a read.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type IntegrationCreate struct {

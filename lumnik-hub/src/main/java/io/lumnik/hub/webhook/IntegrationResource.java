@@ -63,7 +63,7 @@ public class IntegrationResource {
     @Transactional
     public IntegrationDto one(@PathParam("tid") Long tid, @PathParam("id") Long id) {
         requireTenant(tid);
-        return withQueue(Require.owned(repo, id, tid, "Integration"));
+        return withQueue(Require.owned(repo, id, tid, "Integration"), List.of());
     }
 
     @POST
@@ -89,7 +89,7 @@ public class IntegrationResource {
         e.setEventTypes(in.eventTypes());
         e.setEnabled(in.enabled() == null || in.enabled());
         repo.persist(e);
-        return Response.status(201).entity(IntegrationDto.from(e, Queue.EMPTY)).build();
+        return Response.status(201).entity(IntegrationDto.from(e, Queue.EMPTY, warnings(in.eventTypes()))).build();
     }
 
     @PUT @Path("/{id}")
@@ -122,7 +122,7 @@ public class IntegrationResource {
             dispatcher.reachable(new Target(tid, id));
             e.setRestingUntil(null);
         }
-        return withQueue(e);
+        return withQueue(e, warnings(in.eventTypes()));
     }
 
     @DELETE @Path("/{id}")
@@ -178,9 +178,16 @@ public class IntegrationResource {
         });
     }
 
+    /** One warning per written type that nothing publishes (#2896); none when the write names no type. */
+    private List<String> warnings(List<String> patterns) {
+        if (patterns == null) return List.of();
+        return patterns.stream().distinct().flatMap(p -> events.nothingPublishes(p).stream()).toList();
+    }
+
     /** A pattern that could never match is refused here, not stored; EventPatterns owns the contract. */
     private static void requireAcceptedPatterns(List<String> patterns) {
-        if (patterns == null) return;
+        if (patterns == null || patterns.isEmpty())
+            throw new BadRequestException(ApiErrors.badRequest("eventTypes needs at least one event type, or a prefix ending in .* (decision.*)"));
         for (String p : patterns) {
             String why = EventPatterns.refusal(p);
             if (why != null) throw new BadRequestException(ApiErrors.badRequest(why));
@@ -292,8 +299,8 @@ public class IntegrationResource {
 
     // ── Private helpers ─────────────────────────────────────────────────────
 
-    private IntegrationDto withQueue(WebhookEndpoint e) {
-        return IntegrationDto.from(e, deliveryRepo.queues(List.of(e.getId())).getOrDefault(e.getId(), Queue.EMPTY));
+    private IntegrationDto withQueue(WebhookEndpoint e, List<String> warnings) {
+        return IntegrationDto.from(e, deliveryRepo.queues(List.of(e.getId())).getOrDefault(e.getId(), Queue.EMPTY), warnings);
     }
 
     private void requireTenant(Long tid) {

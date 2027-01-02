@@ -5,6 +5,7 @@ import io.lumnik.hub.connector.mapping.writer.FileOrder;
 import io.lumnik.hub.api.ScopeGuardedUpsert;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -270,7 +271,7 @@ class EntityLatestRunIT {
 
   /** {@code cols} and the row's ledger, joined by {@code |}. */
   private String row(String view, String cols, String where) throws Exception {
-    try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+    try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
          ResultSet rs = st.executeQuery("SELECT " + cols + " || '|' || _conflicts::text FROM connector." + view
              + " WHERE " + where)) {
       assertThat(rs.next()).as(view + " has a row where " + where).isTrue();

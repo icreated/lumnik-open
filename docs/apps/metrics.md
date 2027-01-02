@@ -1028,7 +1028,12 @@ Apply a materialised metric when its manifest changes, not on every deployment.
 ### When a computation fails
 
 The result computed before keeps serving. `lm metric get` gives the reason on a `last error:` line.
-The hub tries again after 1 minute, then waits twice as long after each failure, up to 1 hour.
+The hub tries again after 1 minute, then waits twice as long after each failure, up to 1 hour. A run that
+changes the rows is not made to wait: correct the file, run its connector, and the metric is computed again at once. Only a
+`timeout` keeps its wait.
+
+A metric that is not materialised is computed when you read it. When a figure is too large, the read says so, with a
+`422`: correct the source, then run its connector again.
 
 Two settings of the hub stop a computation:
 

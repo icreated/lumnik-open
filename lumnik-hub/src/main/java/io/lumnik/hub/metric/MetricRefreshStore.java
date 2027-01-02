@@ -81,6 +81,29 @@ public class MetricRefreshStore {
     }
 
     /**
+     * #2897: the next try of {@code metric}'s failed computation is asked now, as {@link #request} asks it, when {@code run}
+     * changed one of {@code tables}: what it fails on may be corrected. A run that changed none of them would fail on the
+     * same rows; a build not tried yet reads the new ones by itself. One that ran out of time keeps its back-off: it is the
+     * metric that is heavy, and each run would hold the one worker again. One statement, so that a try that ends meanwhile
+     * is judged as it ended: PostgreSQL reads the condition again on the row it waited for.
+     */
+    void retryNowIfChangedBy(Connection c, long tenant, String metric, int definitionVersion, UUID run, Set<String> tables) {
+        Jdbc.update(c, "MetricRefreshStore.retryNowIfChangedBy", "UPDATE core.metric_refresh f SET "
+            + "request_seq = nextval('core.metric_request_seq'), definition_version = ?, reason = 'run', triggering_run_id = ?, "
+            + "next_attempt_at = now() WHERE f.tenant_id = ? AND f.metric = ? AND f.attempts > 0 "
+            + "AND f.last_error IS DISTINCT FROM ? AND EXISTS (SELECT 1 FROM connector.run_table_mutation m WHERE m.run_id = ? "
+            + "AND m.tenant_id = f.tenant_id AND m.table_schema || '.' || m.table_name = ANY (?::text[]))", ps -> {
+                ps.setInt(1, definitionVersion);
+                ps.setObject(2, run);
+                ps.setLong(3, tenant);
+                ps.setString(4, metric);
+                ps.setString(5, MaterializeOutcome.TIMEOUT.errorWithoutDetail());
+                ps.setObject(6, run);
+                ps.setArray(7, ps.getConnection().createArrayOf("text", tables.toArray()));
+            });
+    }
+
+    /**
      * {@link #request}, with no run, but only when no obligation is pending: one another path committed meanwhile
      * keeps its token and its cause, and is built from a snapshot taken after the caller's judge. Used by the
      * recheck (#2170) and the sweep (#2172).
@@ -303,7 +326,7 @@ public class MetricRefreshStore {
 
     /** A failed build backs off with {@link Backoff} (#2234): one literal, so the tenant guard reads it whole. */
     private static final String FAILED = ("UPDATE core.metric_refresh SET last_error = ?, next_attempt_at = %s, "
-        + "attempts = attempts + 1 WHERE tenant_id = ? AND metric = ? AND request_seq = ?")
+        + "attempts = attempts + 1 WHERE tenant_id = ? AND metric = ? AND ")
         .formatted(Backoff.nextAttemptAt("attempts"));
 
     /**
@@ -311,9 +334,11 @@ public class MetricRefreshStore {
      * only the one it answered: a newer request (a larger token) keeps its row. A preemption retries in
      * {@value #PREEMPTED_RETRY_SECONDS} s without counting. A timeout or an error counts an attempt, keeps
      * {@code error} (structural, never a value) and backs off 1 min, 2, 4 ... capped at 1 h. Each is guarded by
-     * the token, so a late build never touches the row of a newer request.
+     * the token, so a late build never touches the row of a newer request. But one (#2897): a timeout says that the metric
+     * is heavy, whatever its rows, so it holds for what a run asked again meanwhile, of the same {@code definitionVersion}
+     * ({@link #retryNowIfChangedBy}). Else runs landing during each build would keep it building without a pause.
      */
-    public void ended(long tenant, String metric, long seq, MaterializeOutcome outcome, String error) {
+    public void ended(long tenant, String metric, long seq, int definitionVersion, MaterializeOutcome outcome, String error) {
         switch (outcome) {
             case PUBLISHED, SUPERSEDED -> Jdbc.update(adminDs, "MetricRefreshStore.ended done",
                 "DELETE FROM core.metric_refresh WHERE tenant_id = ? AND metric = ? AND request_seq = ?",
@@ -324,9 +349,16 @@ public class MetricRefreshStore {
                     ps.setInt(1, PREEMPTED_RETRY_SECONDS);
                     bind(ps, tenant, metric, seq, 2);
                 });
-            case TIMEOUT, ERROR -> Jdbc.update(adminDs, "MetricRefreshStore.ended failed", FAILED, ps -> {
+            case ERROR -> Jdbc.update(adminDs, "MetricRefreshStore.ended failed", FAILED + "request_seq = ?", ps -> {
                     ps.setString(1, error);
                     bind(ps, tenant, metric, seq, 2);
+                });
+            case TIMEOUT -> Jdbc.update(adminDs, "MetricRefreshStore.ended out of time", FAILED
+                + "(request_seq = ? OR request_seq > ? AND reason = 'run' AND definition_version = ?)", ps -> {
+                    ps.setString(1, error);
+                    bind(ps, tenant, metric, seq, 2);
+                    ps.setLong(5, seq);
+                    ps.setInt(6, definitionVersion);
                 });
             case SKIPPED -> {
                 // another worker holds the build: its own ending is the one that counts

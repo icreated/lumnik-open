@@ -101,13 +101,14 @@ endpoint, nothing written; `P` probes a path and drafts its fragment.
 ### Stopping a run
 
 Select a `Running` row in `:runs` and press `c`. A run waiting for its source ends at once. One that is
-writing rows finishes that batch first. A `Queued` run ends at once.
+writing rows finishes that batch first. A `Queued` run ends at once. With several hubs (`hub.replicas`), the run may take
+two seconds more to hear it.
 
 | Refusal toasted | Meaning |
 |---|---|
 | `run … already ended (STATUS)` | nothing left to stop |
 | `run … is being started; try again in a moment` | a `Queued` run is starting — retry |
-| `run … is not in flight on this hub` | the run started a moment ago: retry. Refused again: nothing runs it, and the hub marks it `Failed` on its own |
+| `no hub is running run …: it is marked Failed within a minute` | the hub that ran it stopped. Nothing to do |
 
 ### What a status means
 

@@ -15,9 +15,15 @@ import java.util.regex.Pattern;
  * @param body       the body, without the credential the source repeated in it ({@code SecretRedactor})
  * @param received   the answer as the source sent it, which the pagination reads the next page's address from
  * @param unreadable why its bytes are no text to read rows from ({@link AnswerText}), null when they are
+ * @param xml        its body was read as XML, where every value is a text
  */
 public record RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json, Received received,
-                           String unreadable) {
+                           String unreadable, boolean xml) {
+
+    /** One whose body is not read as XML, or not yet. */
+    public RestResponse(int status, Map<String,List<String>> headers, String body, JsonNode json, Received received, String unreadable) {
+        this(status, headers, body, json, received, unreadable, false);
+    }
 
     /** One JSON value, whole: a second one glued behind it was dropped with the rows it held (#2871). */
     private static final ObjectMapper M = Mappers.strict().build();
@@ -51,9 +57,9 @@ public record RestResponse(int status, Map<String,List<String>> headers, String 
         this(status, headers, body, json, new Received(headers, body, RestResponse::asJson, null), null);
     }
 
-    /** This response, its body read by {@code reading}. */
-    public RestResponse withJson(Function<String, JsonNode> reading) {
-        return new RestResponse(status, headers, body, reading.apply(body), received.readBy(reading), unreadable);
+    /** This response, its XML body read by {@code reading}. */
+    public RestResponse withXml(Function<String, JsonNode> reading) {
+        return new RestResponse(status, headers, body, reading.apply(body), received.readBy(reading), unreadable, true);
     }
 
     public Optional<String> header(String name) { return header(headers, name); }

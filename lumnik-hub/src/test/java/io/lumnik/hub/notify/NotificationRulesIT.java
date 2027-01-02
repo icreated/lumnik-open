@@ -10,6 +10,9 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.sql.Statement;
@@ -110,6 +113,59 @@ class NotificationRulesIT {
         .then().statusCode(400)
             .body("error", allOf(containsString("'decision.cold-room-*'"),
                 containsString("exact event type"), containsString("prefix.*")));
+    }
+
+    @ParameterizedTest @Order(2)
+    @ValueSource(strings = {"a@b.c,d@e.f", "a@b.c;d@e.f", "a@b.c, d@e.f", "not an address", "nobody", "@b.c", "a@",
+        "a@b@c", "<>", "a@b.c\\nBcc: d@e.f", "Adv\\nBcc: d@e.f <a@b.c>"})
+    void a_recipient_that_is_not_one_address_is_refused_and_stores_nothing(String recipient) {
+        // #2896: every mail of such a rule was given up on "unexpected failure", three attempts later.
+        asAdmin(TENANT)
+            .body("{\"eventPattern\":\"decision.*\",\"recipient\":\"" + recipient + "\"}")
+            .post("/api/notifications")
+        .then().statusCode(400)
+            .body("error", allOf(startsWith("recipient"), containsString("one address"), not(containsString("d@e.f"))));
+        asAdmin(TENANT).get("/api/notifications")
+        .then().statusCode(200).body("findAll { it.recipient.contains('d@e.f') || it.recipient == 'nobody' }", empty());
+    }
+
+    @ParameterizedTest @Order(2)
+    @ValueSource(strings = {"a@b.c", "  a@b.c  ", "adv@localhost", "ADV <a@b.c>"})
+    void one_address_is_accepted_with_or_without_a_name(String recipient) {
+        long id = ((Number) asAdmin(TENANT)
+            .body("{\"eventPattern\":\"decision.*\",\"recipient\":\"" + recipient + "\"}")
+            .post("/api/notifications")
+        .then().statusCode(201)
+            .body("recipient", equalTo(recipient.strip()))
+            .body("$", not(hasKey("warnings")))
+            .extract().path("id")).longValue();
+        asAdmin(TENANT).delete("/api/notifications/" + id).then().statusCode(204);
+    }
+
+    @ParameterizedTest @Order(2)
+    @ValueSource(strings = {"connector.run.fail", "conector.*", "workflow.entered", "notification.mail.given-up", "notification.*"})
+    void a_rule_no_mail_can_come_of_is_stored_with_a_warning(String pattern) {
+        // A warning, not a refusal: a hook may publish a type of its own. A mail given up is never told by mail.
+        asAdmin(TENANT)
+            .body("{\"eventPattern\":\"" + pattern + "\",\"recipient\":\"a@b.c\"}")
+            .post("/api/notifications")
+        .then().statusCode(201)
+            .body("warnings", hasSize(1))
+            .body("warnings[0]", containsString("'" + pattern + "'"));
+        asAdmin(TENANT).get("/api/notifications")
+        .then().statusCode(200).body("find { it.eventPattern == '" + pattern + "' }", not(hasKey("warnings")));
+    }
+
+    /** One event is never mailed; another one a pattern reaches, a hook's, is. */
+    @ParameterizedTest @Order(2)
+    @CsvSource({"notification.mail.given-up, no mail ever leaves for", "notification.*, never mailed: a webhook",
+        "notification.mail.*, a hook of yours"})
+    void theNewsOfAMailGivenUpIsNamedAsTheOneEventNeverMailed(String pattern, String said) {
+        asAdmin(TENANT)
+            .body("{\"eventPattern\":\"" + pattern + "\",\"recipient\":\"a@b.c\"}")
+            .post("/api/notifications")
+        .then().statusCode(201)
+            .body("warnings[0]", allOf(containsString(said), containsString("notification.mail.given-up")));
     }
 
     @Test @Order(3)

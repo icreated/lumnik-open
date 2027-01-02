@@ -62,6 +62,9 @@ class ManifestOwnerInventoryTest {
       Map.entry("MetricViewCompiler.apply upsert", "the conflict clause compares the row's owner with EXCLUDED's"),
       Map.entry("MetricViewCompiler.compileOn definition", "writes the owner of the metric's own row beside its definition"),
       Map.entry("MetricViewCompiler.sameDefinition", "two versions of a metric already resolved for the tenant, by its hub-wide name"),
+      Map.entry("MetricViewCompiler.withoutTheirTenant", "the hub's own work after an upgrade: the published views to say "
+          + "their tenant, whoever owns them (#2890)"),
+      Map.entry("MetricViewCompiler.held", "the same: one of them by name, its row locked and nothing of it read"),
       Map.entry("MetricViewCompiler.recompileSame", "the hub's own recompilation of a metric already read, whoever owns it"),
       Map.entry("MetricViewCompiler.storedEntity", "the entity whose lock an apply takes, before the upsert judges the owner"),
       Map.entry("MetricViewCompiler.storedScope", "the scope the row holds before the upsert, under the metric's lock: used once the upsert has judged the owner"),

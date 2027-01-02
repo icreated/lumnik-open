@@ -249,48 +249,51 @@ public class ChunkExecutor {
   private ChunkResult endStream(ConnectorRun run, ConnectorType type, ConnectorEndpoint endpoint, Connector c,
                                 ConnectorContext ctx, ConnectorCursor finalCursor, JsonNode carryAfter,
                                 JsonNode place, ChunkResult.Success read) {
+    Runnable clear = () -> clearCursor(c, endpoint, type.afterUnfinishedStream(ctx), place);
     StreamEnd end;
     try {
       end = type.endOfStream(ctx);
     } catch (RunCancelledException cancelled) {
       return new ChunkResult.Cancelled();
     } catch (Throwable e) {
-      return e instanceof KeepsPosition ? failure(c, e) : endFailed(c, endpoint, e);
+      return e instanceof KeepsPosition ? failure(c, e) : endFailed(c, endpoint, e, clear);
     }
     AtomicReference<EndCounts> before = new AtomicReference<>();
     Supplier<ChunkResult> store = () -> QuarkusTransaction.joiningExisting()
-        .call(() -> storeEnd(run, end, before, endpoint, c, finalCursor, carryAfter, place, read));
+        .call(() -> storeEnd(run, end, before, endpoint, c, finalCursor, carryAfter, place, read, clear));
     try {
       return store.get();
     } catch (Exception once) {
       // what it published is committed: a connection that was not there a moment must not end the run Failed
       LOG.warnf(once, "run %s: the end of its stream was not stored, trying once more", run.getId());
     } catch (Throwable error) {
-      return endNotStored(c, end, endpoint, error);
+      return endNotStored(c, end, endpoint, error, place);
     }
     try {
       return store.get();
     } catch (Throwable e) {
-      return endNotStored(c, end, endpoint, e);
+      return endNotStored(c, end, endpoint, e, place);
     }
   }
 
   /**
    * Nothing refused the stream: the position its last chunk stored is a good one, and stays. Only a table published whole
-   * loses it: that position says which version of its file was read, and the table holds another now.
+   * loses it: that position says which version of its file was read, and the table holds another now. Nothing waits to be
+   * published, so the type leaves nothing there instead.
    */
-  private ChunkResult endNotStored(Connector c, StreamEnd end, ConnectorEndpoint endpoint, Throwable e) {
-    return end instanceof StreamEnd.Removed published && published.whole() ? endFailed(c, endpoint, e) : failure(c, e);
+  private ChunkResult endNotStored(Connector c, StreamEnd end, ConnectorEndpoint endpoint, Throwable e, JsonNode place) {
+    return end instanceof StreamEnd.Removed published && published.whole()
+        ? endFailed(c, endpoint, e, () -> clearCursor(c, endpoint, ConnectorCursor.empty(), place)) : failure(c, e);
   }
 
   /** What the run had counted before the end of its stream: read once, so that storing the end twice counts it once. */
   private record EndCounts(long removed, long unchanged, long notArchived) {}
 
   /** The end's own failure, worded and logged before the position is cleared, which may fail too. */
-  private ChunkResult endFailed(Connector c, ConnectorEndpoint endpoint, Throwable e) {
+  private ChunkResult endFailed(Connector c, ConnectorEndpoint endpoint, Throwable e, Runnable clear) {
     ChunkResult.Failure failure = failure(c, e);
     try {
-      QuarkusTransaction.joiningExisting().run(() -> clearCursor(endpoint.getId()));
+      QuarkusTransaction.joiningExisting().run(clear);
     } catch (RuntimeException kept) {
       LOG.errorf(kept, "the position of endpoint %s was not cleared after its stream failed to end", endpoint.getName());
     }
@@ -298,7 +301,8 @@ public class ChunkExecutor {
   }
 
   private ChunkResult storeEnd(ConnectorRun run, StreamEnd end, AtomicReference<EndCounts> counted, ConnectorEndpoint endpoint, Connector c,
-                               ConnectorCursor finalCursor, JsonNode carryAfter, JsonNode place, ChunkResult.Success read) {
+                               ConnectorCursor finalCursor, JsonNode carryAfter, JsonNode place, ChunkResult.Success read,
+                               Runnable clear) {
     ConnectorRun r = runs.findById(run.getId());
     if (r == null) return new ChunkResult.Failure("Run not found: " + run.getId(), null, false);
     counted.compareAndSet(null, new EndCounts(r.getRecordsRemoved(), r.getFilesUnchanged(), r.getFilesNotArchived()));
@@ -307,18 +311,21 @@ public class ChunkExecutor {
       case StreamEnd.Removed removed -> {
         r.setRecordsRemoved(before.removed() + removed.rows());
         if (removed.declared()) r.setContentEncoding(ConnectorRun.CONTENT_DECLARED);
-        // #2470: read whole and published with no cell emptied, it replaced what an earlier run emptied
+        // #2470: read whole and published, it replaced what an earlier run emptied; its own, if any, is all there is (#2897)
         if (removed.whole() && r.getCellErrors() == 0) r.setContentCells(ConnectorRun.CELLS_WHOLE);
+        else if (removed.whole()) runs.forgetLossesReplacedBy(r);
       }
       case StreamEnd.Unchanged unchanged -> r.setFilesUnchanged(before.unchanged() + unchanged.files());
       case StreamEnd.NotArchived left -> r.setFilesNotArchived(before.notArchived() + left.files());
       case StreamEnd.Refused refused -> {
-        clearCursor(endpoint.getId());
+        clear.run();
         return new ChunkResult.Failure(refused.reason(), null, false);
       }
     }
     // Like the EmptyButOpen position, only a real one is stored.
     if (!finalCursor.isEmpty()) persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), finalCursor, carryAfter, place);
+    // #2892: published whole and it held no row, so no position: the one stored is of a version the table no longer holds
+    else if (end instanceof StreamEnd.Removed published && published.whole()) clearCursor(c, endpoint, ConnectorCursor.empty(), place);
     return read;
   }
 
@@ -527,9 +534,13 @@ public class ChunkExecutor {
     return type.runStart(ctx, CursorPlace.resumable(cursor, place));
   }
 
-  /** No stored position: the next run reads the source from its start. */
-  private void clearCursor(UUID endpointId) {
-    var ent = cursors.findByEndpoint(endpointId);
+  /** The endpoint's position gone, the next run reads the source from its start; or what its type leaves there {@code instead}. */
+  private void clearCursor(Connector c, ConnectorEndpoint endpoint, ConnectorCursor instead, JsonNode place) {
+    if (!instead.isEmpty()) {
+      persistCursor(c.getId(), endpoint.getId(), c.getTenantId(), instead, null, place);
+      return;
+    }
+    var ent = cursors.findByEndpoint(endpoint.getId());
     if (ent != null) cursors.delete(ent);
   }
 

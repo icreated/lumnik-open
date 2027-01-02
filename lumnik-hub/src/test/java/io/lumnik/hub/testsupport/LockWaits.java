@@ -15,7 +15,11 @@ public final class LockWaits {
 
   /** The session waiting on {@code holder}'s locks, once there is one; 30 seconds at most. */
   public static int awaitBlockedBy(DataSource ds, Connection holder) throws InterruptedException {
-    int pid = Jdbc.queryOne(holder, "pid", "SELECT pg_backend_pid()", ps -> {}, rs -> rs.getInt(1)).orElseThrow();
+    return awaitBlockedBy(ds, Jdbc.queryOne(holder, "pid", "SELECT pg_backend_pid()", ps -> {}, rs -> rs.getInt(1)).orElseThrow());
+  }
+
+  /** {@link #awaitBlockedBy(DataSource, Connection)} for a session known by its {@code pid} only. */
+  public static int awaitBlockedBy(DataSource ds, int pid) throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     while (true) {
       Optional<Integer> waiting = Jdbc.queryOne(ds, "blocked", "SELECT pid FROM pg_locks "

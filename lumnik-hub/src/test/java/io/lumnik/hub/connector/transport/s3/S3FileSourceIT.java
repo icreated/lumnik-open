@@ -2,6 +2,7 @@ package io.lumnik.hub.connector.transport.s3;
 
 import io.lumnik.hub.connector.secret.SecretRefs;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
+import io.lumnik.hub.connector.transport.ArchiveReadAgainException;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.testsupport.MinioTestImage;
@@ -178,6 +179,20 @@ class S3FileSourceIT {
         assertEquals(2, archived.size(), "two nights, two archives: " + archived);
         assertTrue(archived.stream().allMatch(k -> k.matches("nightly-archive/nightly\\.\\d{8}T\\d{6}(\\.\\d{3}|\\.\\d{9})?Z\\.csv")), archived.toString());
         assertTrue(source.stat("stat/nightly.csv").isEmpty(), "the source key is gone");
+    }
+
+    /** #2888: listed again, the archive would be read and archived again, under a longer name each time. */
+    @Test
+    void an_archive_under_the_prefix_read_is_not_made() {
+        FileSource source = statSource(ACCESS, SECRET);
+        client(ACCESS, SECRET).putObject(b -> b.bucket(BUCKET).key("stat/loop.csv"), RequestBody.fromString("id\n1\n", StandardCharsets.UTF_8));
+        FileDescriptor read = source.stat("stat/loop.csv").orElseThrow();
+
+        assertThrows(ArchiveReadAgainException.class,
+            () -> source.markProcessed(read, AfterProcessAction.MOVE, Map.of("archive_prefix", "stat/archive/")));
+
+        assertTrue(source.stat("stat/loop.csv").isPresent(), "left where it was");
+        client(ACCESS, SECRET).deleteObject(b -> b.bucket(BUCKET).key("stat/loop.csv"));   // the listing tests count the files
     }
 
     private static void assertStatAgreesWithListing(FileSource source) {

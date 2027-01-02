@@ -2,6 +2,7 @@ package io.lumnik.hub.health;
 
 import io.lumnik.extraction.spi.search.SearchAvailability;
 import io.lumnik.hub.ask.ReadonlyHardening;
+import io.lumnik.hub.entity.StoredViewUpgrade;
 import io.lumnik.hub.manifest.ModuleManifest;
 import io.lumnik.hub.manifest.ModuleManifestRegistryFixture;
 import io.lumnik.hub.manifest.ModuleStatus;
@@ -61,6 +62,15 @@ class PlatformHealthMappingTest {
             .isEqualTo(new PlatformHealthResource.KeysHealth("unknown", null));
     }
 
+    /** #2890: a view an earlier hub compiled does not keep to a tenant by itself. */
+    @Test
+    void the_views_left_to_compile_again_are_counted() {
+        assertThat(PlatformHealthResource.views(() -> 0)).isEqualTo(new PlatformHealthResource.ViewsHealth("ok", null));
+        assertThat(PlatformHealthResource.views(() -> 2)).isEqualTo(new PlatformHealthResource.ViewsHealth("pending", 2));
+        assertThat(PlatformHealthResource.views(() -> { throw new IllegalStateException("no database"); })).as("not asked")
+            .isEqualTo(new PlatformHealthResource.ViewsHealth("unknown", null));
+    }
+
     @Test
     void the_door_lists_every_installed_module_including_the_inactive_one() {
         var door = new PlatformHealthResource();
@@ -69,6 +79,9 @@ class PlatformHealthMappingTest {
         };
         door.keys = new StoredKeys() {
             @Override public Optional<List<String>> wrong() { return Optional.of(List.of()); } // nor here
+        };
+        door.views = new StoredViewUpgrade() {
+            @Override public int left() { return 0; } // nor here
         };
         door.registry = ModuleManifestRegistryFixture.of(
             List.of(m("core", null), m("rag", List.of("llm"))), x -> true); // llm is not carried

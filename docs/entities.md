@@ -114,7 +114,7 @@ Three rows in dispute. P-1005 is not one: the ERP had no city, the CRM did, and 
 | `resolution` | no | instead of `match`, when the systems share no key — see [kind: Entity — resolve](entities-resolution.md) |
 | `sources[]` | yes (≥ 1) | ordered — **the order is the merge priority**; the first source wins a disagreement, unless the column names its own (`columns.<col>.prefer`) |
 | `sources[].table` | yes | the source's dynamic table in the `connector` schema, without the schema prefix (`t_acme_desk_erp`) |
-| `sources[].map` | yes (≥ 1) | `source column: canonical column`, per source |
+| `sources[].map` | yes (≥ 1) | `source column: canonical column`, per source. A canonical name is at most 63 bytes: 63 letters without accents |
 | `sources[].latest_by` | no | a source column it maps, a date, a timestamp or a number: per match key, only the row of its greatest value takes part — the latest reading of a stream. See [A stream of readings](entities-readings.md#a-stream-of-readings-latest_by) |
 | `sources[].previous` | no | with `latest_by`, a duration (`10m`, `2h`, `1d`) or a number column of the row in braces (`"{window_minutes}m"`): beside the latest row, the source keeps the one taken that long before it or earlier, each column it maps as `<column>_before`. See [The reading before](entities-readings.md#the-reading-before-previous) |
 | `sources[].rows_without_key` | no | `accepted`: rows without a match key are ordinary in this source. They stay out of the view, and no longer lower the trust of a figure. See [What the entity leaves out](apps/lux-repairs.md#what-lux-does-not-see) |

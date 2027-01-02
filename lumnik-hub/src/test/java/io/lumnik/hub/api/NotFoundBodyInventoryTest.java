@@ -38,7 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>{@link #SILENT_404_ALLOWED} are the doors where a bare 404 is DELIBERATE silence, not an
  * oversight: {@code SecretResource} keeps its refusals bare, for a message that told them apart would
- * say whether a secret exists. The list fails BOTH ways: a file on it
+ * say whether a secret exists, and {@code RagReindexResource} answers as the Ask doors do on a hub without a model (#2900).
+ * The list fails BOTH ways: a file on it
  * that no longer has a bare 404 is flagged too, so an excuse cannot outlive the code it covered.
  */
 class NotFoundBodyInventoryTest {
@@ -61,7 +62,9 @@ class NotFoundBodyInventoryTest {
   /** File name → why a bare 404 there is deliberate silence rather than a missing body. */
   private static final Map<String, String> SILENT_404_ALLOWED = Map.of(
       "SecretResource.java",
-          "a secret's refusals stay bare — caution around whether a secret name exists");
+          "a secret's refusals stay bare — caution around whether a secret name exists",
+      "RagReindexResource.java",
+          "no model to index with: the bare 404 of rag's own doors (AiDoorFilter), which lm reads as « the AI is off »");
 
   @Test
   void the_scanner_recognises_every_bodyless_404_shape_and_ignores_one_that_carries_a_body() {

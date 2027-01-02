@@ -17,6 +17,7 @@ import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -595,7 +596,120 @@ class MetricTriggersIT {
         assertThat(currentGenerations()).isEqualTo(1);
     }
 
+    // ---- after a failed computation (#2897)
+
+    /** A corrected file waited for the retry, up to an hour. */
+    @Test
+    void a_run_that_changes_rows_makes_a_failed_computation_due_now() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        failed(6);
+        long token = due().requestSeq();
+        UUID corrected = changingRun();
+
+        fire(corrected, Set.of("connector." + TABLE));
+
+        assertThat(nextAttemptIsDue()).isTrue();
+        assertThat(obligation()).isEqualTo("run " + corrected);
+        assertThat(due().requestSeq()).as("a build of the old rows still running never pushes it back").isGreaterThan(token);
+    }
+
+    /** The same file again, or a run of another table: the same rows would fail again, and the retry keeps its time. */
+    @Test
+    void a_run_that_changes_nothing_the_metric_reads_leaves_the_retry_where_it_is() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        failed(6);
+
+        fire(run("Completed", T2), Set.of("connector." + TABLE));
+        assertThat(nextAttemptIsDue()).as("the run changed nothing").isFalse();
+
+        UUID elsewhere = run("Completed", T3);
+        try (Connection c = adminDs.getConnection()) {
+            RunMutations.record(c, 1L, elsewhere, "connector", OTHER_TABLE, 1, 0);
+        }
+        fire(elsewhere, Set.of("connector." + TABLE, "connector." + OTHER_TABLE));
+        assertThat(nextAttemptIsDue()).as("the run changed another table").isFalse();
+        assertThat(obligation()).startsWith("run ").doesNotContain(elsewhere.toString());
+    }
+
+    /** Too heavy for its budget: every run would hold the one worker for the whole of it again. */
+    @Test
+    void a_run_that_changes_rows_leaves_a_computation_out_of_time_to_its_retry() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        failed(6);
+        sql("UPDATE core.metric_refresh SET last_error = 'timeout' WHERE tenant_id = 1 AND metric = '" + METRIC + "'");
+
+        fire(changingRun(), Set.of("connector." + TABLE));
+
+        assertThat(nextAttemptIsDue()).isFalse();
+    }
+
+    /** The worker writes the timeout while the hook judges the row as it was: the timeout stands, and its wait with it. */
+    @Test
+    void a_timeout_written_while_the_run_lands_keeps_its_wait() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        failed(1);
+        UUID corrected = changingRun();
+        CompletableFuture<?> hook;
+        try (Connection worker = adminDs.getConnection()) {
+            worker.setAutoCommit(false);
+            Jdbc.update(worker, "timeout", "UPDATE core.metric_refresh SET last_error = 'timeout', attempts = attempts + 1, "
+                + "next_attempt_at = now() + interval '1 hour' WHERE tenant_id = 1 AND metric = ?", ps -> ps.setString(1, METRIC));
+            hook = runCompleted.fireAsync(new ConnectorRunCompleted(CONNECTOR, 1L, corrected, Instant.now(),
+                Set.of("connector." + TABLE))).toCompletableFuture();
+            LockWaits.awaitBlockedBy(adminDs, worker);
+            worker.commit();
+        }
+        hook.get(30, TimeUnit.SECONDS);
+
+        assertThat(nextAttemptIsDue()).isFalse();
+    }
+
+    /** The other order: the run lands during the build, then the build runs out of time. Neither does the next run restart it. */
+    @Test
+    void a_run_that_lands_before_the_timeout_does_not_skip_its_wait() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        failed(1);
+        Due building = due();
+        fire(changingRun(), Set.of("connector." + TABLE));
+        assertThat(nextAttemptIsDue()).isTrue();
+
+        Arc.container().instance(MetricRefreshStore.class).get().ended(1L, METRIC, building.requestSeq(),
+            building.definitionVersion(), MaterializeOutcome.TIMEOUT, "timeout");
+        assertThat(nextAttemptIsDue()).isFalse();
+
+        fire(changingRun(), Set.of("connector." + TABLE));
+        assertThat(nextAttemptIsDue()).isFalse();
+    }
+
+    /** A computation never tried yet reads the corrected rows by itself: its request is left as it is. */
+    @Test
+    void a_run_that_changes_rows_leaves_a_computation_not_tried_yet_alone() throws Exception {
+        builtOverAMutatingRun();
+        owed();
+        long token = due().requestSeq();
+
+        fire(changingRun(), Set.of("connector." + TABLE));
+
+        assertThat(due().requestSeq()).isEqualTo(token);
+    }
+
     // ---- helpers
+
+    /** Tenant 1's owed build failed {@code attempts} times, the next one an hour away. */
+    private void failed(int attempts) {
+        sql("UPDATE core.metric_refresh SET attempts = " + attempts + ", last_error = 'x', next_attempt_at = now() + "
+            + "interval '1 hour' WHERE tenant_id = 1 AND metric = '" + METRIC + "'");
+    }
+
+    private boolean nextAttemptIsDue() {
+        return Jdbc.queryOne(adminDs, "due", "SELECT next_attempt_at <= now() FROM core.metric_refresh WHERE tenant_id = 1 "
+            + "AND metric = ?", ps -> ps.setString(1, METRIC), rs -> rs.getBoolean(1)).orElseThrow();
+    }
 
     /** A build of tenant 1's metric is owed, at version 1, for a run. */
     private void owed() {

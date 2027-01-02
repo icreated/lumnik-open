@@ -14,6 +14,7 @@ import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
 import io.lumnik.hub.event.RowEventGate;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
@@ -483,6 +484,6 @@ class MostRecentFileIT {
     }
 
     private String one(String sql) {
-        return Jdbc.query(adminDs, "MostRecentFileIT.one", sql, ps -> { }, rs -> rs.getString(1)).getFirst();
+        return TenantReads.query(adminDs, 1, "MostRecentFileIT.one", sql, ps -> { }, rs -> rs.getString(1)).getFirst();
     }
 }

@@ -24,9 +24,10 @@ func (c *Client) RagStatus() (*RagStatus, error) {
 	return &out, nil
 }
 
-// RagReindex triggers a full RAG reindex via POST /api/platform/rag/reindex.
+// RagReindex triggers a full RAG reindex via POST /api/platform/rag/reindex. A hub with no model to index with (the Open
+// edition, or the AI switched off) answers as the Ask doors do (#2900).
 func (c *Client) RagReindex() error {
-	return c.POST("/api/platform/rag/reindex", map[string]any{}, nil)
+	return c.askAbsent(c.POST("/api/platform/rag/reindex", map[string]any{}, nil))
 }
 
 // RagSearchHit is one scored search result from the RAG search endpoint. Ref

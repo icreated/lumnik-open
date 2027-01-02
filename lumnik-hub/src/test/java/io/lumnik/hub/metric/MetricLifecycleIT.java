@@ -16,6 +16,7 @@ import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestThreads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -205,8 +206,8 @@ class MetricLifecycleIT {
         assertThat(comment("metric2150_life_mat")).isEqualTo("lumnik metric v1");
         assertThat(viewColumnType("metric2150_life_mat", "top")).as("the published view reads the widened type")
             .isEqualTo("numeric");
-        assertThat(Jdbc.queryOne(adminDs, "top", "SELECT top::text FROM " + MetricCompiler.viewName("metric2150_life_mat"),
-            ps -> {}, rs -> rs.getString(1))).as("the generation of the same version still serves").contains("5");
+        assertThat(TenantReads.query(adminDs, 1, "top", "SELECT top::text FROM " + MetricCompiler.viewName("metric2150_life_mat"),
+            ps -> {}, rs -> rs.getString(1))).as("the generation of the same version still serves").containsExactly("5");
         consistent();
     }
 

@@ -7,6 +7,7 @@ import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
@@ -124,8 +125,7 @@ class EntityLatestByIT {
     }
 
     private Map<String, Object> room(String room) {
-        // the admin role reads past RLS: tenant 1 holds every row here
-        return Jdbc.queryOne(adminDs, "EntityLatestByIT.view", "SELECT co2_ppm::text, co2_observed_at::text, "
+        return TenantReads.query(adminDs, 1, "EntityLatestByIT.view", "SELECT co2_ppm::text, co2_observed_at::text, "
             + "occupied::text, _conflicts::text FROM connector.v_lbroom WHERE room = ?",
             ps -> ps.setString(1, room), rs -> {
                 Map<String, Object> read = new HashMap<>();
@@ -134,7 +134,7 @@ class EntityLatestByIT {
                 read.put("occupied", rs.getString(3));
                 read.put("conflicts", rs.getString(4));
                 return read;
-            }).orElseThrow();
+            }).getFirst();
     }
 
     @Test

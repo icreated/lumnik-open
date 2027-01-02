@@ -140,6 +140,6 @@ public final class FilterSql {
 
     /** %value% with user \, %, _ escaped so they match literally. */
     private static String containsPattern(String v) {
-        return "%" + v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        return "%" + SqlIdentifiers.escapeLike(v) + "%";
     }
 }

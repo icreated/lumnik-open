@@ -11,7 +11,7 @@
 | **Protocol** | Kafka wire, JSON messages |
 | **Target** | `connector.t_<name>` |
 | **Position** | kept by the hub, per partition — nothing to set up on the broker |
-| **Delivery** | a message read twice lands once |
+| **Delivery** | one row for each message; a message read twice lands once |
 | **Schedulable** | cron |
 | **Edition** | Pro — the type is absent from the open edition, where a `kafka` manifest is refused at validate |
 
@@ -81,7 +81,7 @@ What landed in `connector.t_acme_partners` — each top-level JSON field became 
 
 - **Nothing to provision on the broker.** No consumer group; the position is stored by the hub —
   [Partitions and the cursor](#partitions-and-the-cursor).
-- **A message read twice is one row** — [Storage layout](#storage-layout).
+- **Each message is one row**, and a message read twice is still one — [Storage layout](#storage-layout).
 
 ## The manifest
 
@@ -118,7 +118,7 @@ Three more keys belong to the [Event Hubs preset](#azure-event-hubs-the-event-hu
 
 | Key | Default | Rule |
 |---|---|---|
-| `name` | — | a plain identifier: letters, digits, underscore, not starting with a digit — it becomes `connector.t_<name>` |
+| `name` | — | a plain identifier: letters, digits, underscore, not starting with a digit, at most 61 characters — it becomes `connector.t_<name>` |
 | `brokers` / `brokers_env` | — | at least one is required; when both are set, `brokers` is used. `brokers_env` is a name the hub resolves when the run starts |
 | `topic` | — | must match `[a-zA-Z0-9._-]+` |
 | `format` | `json` | the only accepted value; Avro and Protobuf are [not yet supported](#limitations) |
@@ -230,10 +230,12 @@ one never land. An open one holds back everything behind it in its partition, un
 Your runs stay `Completed` with `IN 0` while the topic fills? Look on the broker for a transaction left open:
 `kafka-transactions.sh find-hanging`.
 
-A run is reported **`Partial`** in two cases only:
+A run is reported **`Partial`** in three cases only:
 
 - the broker had already deleted offsets the stored position pointed to
   ([A log that moved under the cursor](kafka/when-the-topic-misbehaves.md#a-log-that-moved-under-the-cursor));
+- the topic was deleted and created again
+  ([A topic created again](kafka/when-the-topic-misbehaves.md#a-topic-created-again));
 - a long run of unreadable messages stopped the run early. The next run continues after them
   ([Poison messages](kafka/when-the-topic-misbehaves.md#poison-messages-the-per-message-dlq)).
 
@@ -279,8 +281,10 @@ position and its own table. Useful when two teams need the same events under two
 Nothing to set up: the first run with a row to write creates `connector.t_<name>`.
 
 - Each top-level JSON field is a column, in the message's order.
-- **A message read twice is one row**: a producer retry, or a re-read after
-  `lm endpoint reset-cursor`. Processes and webhooks fire for new rows only.
+- **Each message is one row.** Three messages that hold the same are three rows, and a sum counts each of them.
+- **A message read twice is one row**, as after `lm endpoint reset-cursor`. Processes and webhooks fire for new rows only.
+- **A producer that sends a message again makes a new one:** it has its own offset, so it is a new row. To send once, set
+  `enable.idempotence=true` on the producer.
 - Each tenant sees only its own rows.
 
 `OUT` counts every message read, even one the table already held. Re-read the whole topic, then
@@ -301,16 +305,30 @@ kafka:acme_partners                   connector  t_acme_partners            2400
 
 `OUT 2400` twice, and the table still holds 2 400 rows.
 
+### Before you delete a kafka connector
+
 !!! warning "Deleting a kafka connector deletes its data"
     - `lm connector delete` removes the connector's rows from `connector.t_<name>`, its cursor
       and its run history. The table goes with the last connector writing into it.
-    - The topic is untouched. Re-applying the manifest reads it again from the beginning.
-    - It is the only way to drop the rows — `lm endpoint purge` refuses a kafka endpoint:
+    - **Kafka gives back only the messages it still holds.** Rows older than the topic's retention are lost.
+    - An entity built on the table blocks the delete, until you delete the entity.
 
-    ```
-    $ lm endpoint purge acme-kafka-partners/default
-    Error: API error 400: This endpoint writes to a connector table whose rows are not tracked per endpoint, so it cannot be purged on its own. Deleting the connector removes its data, along with its run history.
-    ```
+Look first at what would go:
+
+```bash
+lm connector delete <connector> --dry-run
+```
+
+**To start again and keep the history**, leave the connector in place. Apply a second one on the same topic, with another
+`metadata.name` and another `spec.name`. It fills a table of its own with the messages Kafka still holds. Compare the two
+tables, then point your entity at the one you keep. Delete the other only when you no longer need its rows.
+
+`lm endpoint purge` refuses a kafka endpoint:
+
+```
+$ lm endpoint purge acme-kafka-partners/default
+Error: API error 400: This endpoint writes to a connector table whose rows are not tracked per endpoint, so it cannot be purged on its own. Deleting the connector removes its data, along with its run history.
+```
 
 ## Schema evolution
 
@@ -350,8 +368,9 @@ ID        CONNECTOR         ENDPOINT  STATUS     IN    OUT   SKIPPED  DEAD-LETTE
 - **A column keeps its type**, with one exception: [a whole number that receives a
   decimal](#a-whole-number-column-that-receives-a-decimal). A message that brings another type is
   [set aside](kafka/when-the-topic-misbehaves.md#a-value-that-does-not-enter-its-column), and the others land.
-- **To change the type**, delete the connector, apply it again, run it. The table is created again from the messages the
-  topic still holds. Those past its retention are lost.
+- **A column you promote later stays `NULL` on the rows already there**, even when they are read again. To fill it, start again
+  [with a second connector](#before-you-delete-a-kafka-connector).
+- **To change the type**, start again the same way: the new table takes its types from the messages the topic still holds.
 - The chat knows the new column after the run (Pro).
 
 ### A whole-number column that receives a decimal
@@ -584,7 +603,7 @@ Once both names resolve, a listener that does not speak SASL/PLAIN (the demo bro
 
 ```
 $ lm run get 9e962b07 > /dev/null
-✖ run failed: Unexpected handshake request with client mechanism PLAIN, enabled mechanisms are []
+✖ run failed: the kafka broker refused the connector's credentials — check its sasl settings and the secret they name
 ```
 
 - `SASL_SSL` is the default `security_protocol`. A SASL listener without TLS needs
@@ -700,6 +719,30 @@ lm connector run <connector>
 **Result:** `reset-cursor` prints nothing and exits 0; the run reads everything the topic retains.
 Rows already in the table are not duplicated but are counted in `OUT`.
 
+### Get back equal messages that were merged
+
+A hub before v1.29.0 kept one row for messages that held the same. They come back when the topic is read again:
+
+```bash
+lm endpoint reset-cursor <connector>/default
+lm connector run <connector>
+```
+
+**Result:** each message has its row, and none is there twice. You may run it again, or after a run that stopped.
+
+**Only the messages Kafka still holds come back.** Those past the topic's retention stay merged. Look at the retention
+before you read again: `kafka-configs.sh --describe --topic <topic>`, `retention.ms`.
+
+**A run stopped by the upgrade may leave its last messages twice**, 500 at most. The hub had written the rows, and not yet
+noted that it had read them. It keeps both, rather than lose a new message that holds the same. To avoid it, let the Kafka
+runs end before you upgrade: `lm run list` shows none `Running`.
+
+**The topic was deleted and created again before the upgrade?** Do not reset: a new message that holds the same as an older row
+would be missed. See [what to do](kafka/when-the-topic-misbehaves.md#created-again-just-before-an-upgrade-to-v1290-or-later).
+
+**You changed `promote` since those rows were written?** Do not reset: their messages would land a second time. Start again
+[with a second connector](#before-you-delete-a-kafka-connector).
+
 ### Inspect the messages that did not land
 
 ```bash
@@ -726,7 +769,7 @@ and set the two secrets. **Result:** the same run ledger, the same table; see
 | a run ends `Partial` | the broker deleted messages before they were read, or a long run of unreadable messages stopped the run | `lm run get` names which. Deleted messages cannot be recovered: raise the topic's retention, or run more often |
 | run fails: `kafka topic '…' does not exist on the broker` | no partition reported under that name, and the hub never creates one | first read: check `spec.topic` or create the topic; stored position: the topic was deleted or renamed on the broker |
 | run fails: `'NAME' (brokers_env) resolves to nothing` | the tenant's `lm secret` does not hold it | `lm secret set NAME` |
-| run fails: `Unexpected handshake request with client mechanism PLAIN` | the listener does not speak SASL/PLAIN — wrong port, or `auth` on a plaintext broker | check the broker's listener; drop `auth` for a plaintext one |
+| run fails: `the kafka broker refused the connector's credentials` | a wrong username or password; or the listener does not speak SASL/PLAIN — wrong port, or `auth` on a plaintext broker | check the two secrets, then the broker's listener; drop `auth` for a plaintext one |
 | run fails after ~60 s: `the kafka broker did not answer within the client's metadata timeout` | the bootstrap address answers nothing — wrong host, wrong listener, or a broker that is down | from the hub's container, prove the address; on Docker, `host.docker.internal`, not `localhost` |
 | run fails at once: `host not resolved: the hub checks where a source leads before it connects, and this one leads nowhere yet` | the hub cannot resolve the broker host name (e.g. `host.docker.internal` on a hub not running in Docker) | use a host name the hub resolves |
 | run fails: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes `connector.t_<name>` | give this endpoint another `name` — see [JDBC](jdbc.md#two-connectors-reading-a-table-of-the-same-name) |

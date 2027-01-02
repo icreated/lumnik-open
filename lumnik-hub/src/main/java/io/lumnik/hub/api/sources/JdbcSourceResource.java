@@ -303,6 +303,10 @@ public class JdbcSourceResource {
       throw new ConfigValidationException("table " + table + ": the name is not a plain identifier (letters, digits, "
           + "underscore; not starting with a digit) — jdbc-generic names its hub table after it; expose a plain-named view");
     }
+    SqlIdentifiers.cutHubTable(td.name()).ifPresent(why -> {
+      throw new ConfigValidationException("table " + table + ": " + why
+          + " — declare it in a manifest, with target: <a shorter name>");
+    });
     if (td.primaryKey().isEmpty()) {
       throw new ConfigValidationException("table " + table
           + " has no primary key — jdbc-generic pages by primary key; declare pk_columns in a manifest instead");

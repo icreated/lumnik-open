@@ -1,7 +1,7 @@
 # REST
 
 > Ingest any HTTP/JSON API: point at the base URL, declare the endpoints and how they page,
-> apply. The rows land as typed columns plus the untouched JSON payload.
+> apply. The rows land as typed columns, beside the whole JSON payload.
 
 | | |
 |---|---|
@@ -318,6 +318,8 @@ lumnik=> SELECT data FROM ext.acme_partner_bands WHERE external_id = '1000';
   the API sends a number.
 - **A column the mapping fills** is a `promote` entry without `path`. The entry gives its type.
 - **`data` stays what the API returned.** The mapping changes the columns, never the payload.
+  One limit: a decimal written as a JSON number keeps about 17 digits. `0.12345678901234567890`
+  becomes `0.12345678901234568`. A whole number keeps every digit, and so does a number sent as text.
 - **An item a hook drops is counted** in `SKIPPED`: `IN = OUT + SKIPPED`. Under
   `on-error: dlq`, the dead letter is the item as the API sent it.
 - **An item holding a NUL byte (`0x00`) goes to the dead letters,** mapping or not. The database
@@ -490,6 +492,22 @@ $ lm source rest test shop-products
 ENDPOINT  METHOD  STATUS  ITEMS  VERDICT
 products  GET     200     19     ok
 ```
+
+### An empty list, in XML { #an-empty-list-in-xml }
+
+XML has no empty list. With no row to send, the source writes the element that holds them, and nothing in it:
+`<products/>`. The run is `Completed`, `IN 0`.
+
+That element may also hold what your `pagination` names, such as a last-page flag or a count. Anything else there fails the
+run with `pagination.response_path reads nothing on the first page`: it may be an error, or your rows under another name.
+
+**The source writes a count there,** as in `<products count="0"/>`? Name it:
+
+```yaml
+    pagination: { kind: none, response_path: "$.products.product", total_path: "$.products['@count']" }
+```
+
+### XML without `response_format`
 
 Without `response_format: xml`, an XML answer is refused, never read as zero rows:
 
@@ -1142,6 +1160,7 @@ change, unless you `lm endpoint reset-cursor` first.
 |---|---|---|
 | Not sure the credential is valid | — | `lm source rest test <connector>` — one request per enabled endpoint, nothing written; an unresolved secret is named in `VERDICT` |
 | Run failed on `pagination.response_path reads nothing on the first page` | the first response arrived, but nothing matched `response_path` | `lm source rest test <connector>` shows the same message as its verdict; check `response_path` against the body, or use the source's preset |
+| The same, on an XML answer with no row | the element that holds the rows holds something else | see [an empty list, in XML](#an-empty-list-in-xml) |
 | Run failed on `a page after the first holds no list where pagination.response_path reads` | the source answered an error with `200 OK`; the message names the field | ask the source what it means, then run again: a new run reads from the first page. If it is only the last page, declare what says so: `has_more_path` or `total_path` |
 | Run failed on `pagination.response_path must read a list` | `response_path` points at an object or a value, not at the rows | point it at the list itself |
 | Run failed on `pagination.response_path must read a list of objects: one of its items is a string` | the list holds plain values, `["S-1", "S-2"]`: they have no field to key a row on | point `response_path` at a list of objects, or ask the API for the detailed list |

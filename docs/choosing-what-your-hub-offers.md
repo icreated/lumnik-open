@@ -39,6 +39,8 @@ The tabs and who brings them:
 | `inbox` | Décisions (the inbox) | every hub | — |
 | `chat` | Chat | Pro (`rag` + `llm`) | the AI switched on |
 | `search` | Recherche (Search) | a Search provider (`search_pg` or `search_opensearch`) | a search index the user may read |
+| `metrics` | Métriques (the metrics) | every hub | a metric with a cut, in the app's scope |
+| `state` | État (the state of the figures) | every hub | a vital, in the app's scope |
 
 ## 1. Is it in the build?
 
@@ -85,7 +87,7 @@ modules — here a Pro hub with the AI switched off:
 ```
 $ curl -s http://localhost:8080/api/platform/modules -H "Authorization: Bearer $TOKEN" \
     | jq -c '.modules[] | select((.tabs|length)>0) | {id, active, tabs}'
-{"id":"core","active":true,"tabs":["fiches","inbox"]}
+{"id":"core","active":true,"tabs":["fiches","inbox","metrics","state"]}
 {"id":"rag","active":false,"tabs":["chat"]}
 ```
 
@@ -129,17 +131,19 @@ whatever a later release adds). To show fewer tabs, or to change their order, li
 kind: App
 apiVersion: apps.lumnik.io/v1
 metadata:
-  name: stock
+  name: warehouse
 spec:
-  title: Stock
+  title: Warehouse
   scope: stock
   icon: stock
   tabs: [fiches, inbox]        # no Chat for the warehouse
 ```
 
+Two names are taken: every hub comes with an app named `stock` and one named `clients`. Any other name is yours.
+
 ```
-$ lm app apply -f stock.yaml
-Applied app "stock" → scope stock
+$ lm app apply -f warehouse.yaml
+Applied app "warehouse" → scope stock
   tabs: fiches, inbox
 ```
 
@@ -147,15 +151,18 @@ A tab the hub does not offer is kept, and shows up the day the hub offers it. Th
 without failing — here `tabs: [fiches, inbox, chat]` on a hub without Chat:
 
 ```
-$ lm app apply -f stock.yaml
-Applied app "stock" → scope stock
+$ lm app apply -f warehouse.yaml
+Applied app "warehouse" → scope stock
   tabs: fiches, inbox, chat
-! stock.yaml — 0 error(s), 1 warning(s)
+! warehouse.yaml — 0 error(s), 1 warning(s)
 
   WARN     spec.tabs[2]
           tab 'chat' is not offered by this hub; the declaration is kept and takes effect when a module offering it is active
-          → offered here: [fiches, inbox]
+          → offered here: [fiches, inbox, metrics, state]
 ```
+
+**A list shows what it names, and nothing else.** `tabs: [fiches, inbox]` hides Métriques and État too: add `metrics` and
+`state` to keep them.
 
 The last line is the hub's offer. Order, the opening tab and what is refused:
 [Choosing the tabs](apps/pwa.md#choosing-the-tabs).
@@ -168,6 +175,8 @@ Hiding a tab hides it, nothing more: who may read what is still decided by roles
 |---|---|---|
 | Fiches | a saved view exists for the app's scope (otherwise the tab opens and says so) | `lm view list --scope <app scope>` |
 | Search | the user may read a search index (otherwise the tab is not shown) | `lm search status` |
+| Métriques | the app's scope holds a metric with a cut (otherwise the tab is not shown) | `lm metric list` |
+| État | the app's scope holds a vital (otherwise the tab is not shown) | `lm status` |
 
 Search's full checklist: [Enabling Search for an app](apps/pwa.md#enabling-search-for-an-app).
 
@@ -181,16 +190,16 @@ Error: search is not installed on this hub — no Search provider is built into 
 
 ## Recipes
 
-**A warehouse app with no Chat, on a Pro hub.** Question 3 only: `tabs: [fiches, inbox]` in the app's
+**A warehouse app with no Chat, on a Pro hub.** Question 3 only: `tabs: [fiches, inbox, metrics, state]` in the app's
 manifest, then `lm app apply -f`. The other apps keep their Chat.
 
 **A client who forbids a model on their hub.** Question 2: [switch the AI off](deploy.md#switch-the-ai-off).
 Every app loses its Chat tab at once, with no manifest change. The rest of the hub is untouched,
 Oracle, SCIM and Search included.
 
-**Search in one app, but not the others** (questions 3 and 4, here for the `stock` app):
+**Search in one app, but not the others** (questions 3 and 4, here for the `warehouse` app):
 
-1. In the `stock` app's manifest, list `search` in `tabs`; `lm app apply -f`.
+1. In the `warehouse` app's manifest, list `search` in `tabs`; `lm app apply -f`.
 2. In each `kind: Entity` to search, set `scopes: [stock]` (the entity's `scopes` list — not the app's
    `scope`, not the users' `scope:<tag>` role); `lm entity apply -f`.
 3. Declare a search index over those entities: `lm search apply -f`.

@@ -157,7 +157,9 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
     }
 
     @Override
-    public ReadResult<Map<String, Object>> read(int chunkSize, ConnectorCursor cursor, ConnectorContext ctx) {
+    public ReadResult<Map<String, Object>> read(int chunkSize, ConnectorCursor stored, ConnectorContext ctx) {
+        boolean refused = CsvFullRefresh.refused(stored);
+        ConnectorCursor cursor = refused ? ConnectorCursor.empty() : stored;
         // The source (SFTP session, S3 client) belongs to the run, not to this chunk: the engine builds a fresh
         // reader per chunk but closes ctx.scope() once, when the run ends. Closing it here would rebuild a
         // session every 500 rows.
@@ -181,7 +183,7 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
             // #2716: a snapshot another run left half-read is read from its first row, as one local file is: whatever
             // its date, and refused when it is not there
             FileDescriptor one = source.statExact(String.valueOf(transport.get("path")))
-                .orElseThrow(() -> CsvFullRefresh.goneHalfRead(String.valueOf(transport.get("path"))));
+                .orElseThrow(() -> CsvFullRefresh.goneUnpublished(String.valueOf(transport.get("path"))));
             startsAFile = true;
             return startFile(source, fpc, one, chunkSize, scope);
         }
@@ -191,7 +193,10 @@ final class FileSourceCursorReader implements ItemReader<Map<String, Object>> {
 
         if (!holdsTheSourceState) archiveCommitted(source);
         FileDescriptor next = nextFile(source, fpc, ctx.scope());
-        if (next == null) return new ReadResult.EndOfStream<>(List.of());
+        if (next == null) {
+            if (refused && holdsTheSourceState) throw CsvFullRefresh.goneUnpublished(String.valueOf(transport.get("path")));
+            return new ReadResult.EndOfStream<>(List.of());
+        }
 
         startsAFile = true;
         return startFile(source, fpc, next, chunkSize, ctx.scope());

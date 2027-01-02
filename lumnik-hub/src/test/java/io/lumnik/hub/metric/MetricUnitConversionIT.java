@@ -8,6 +8,7 @@ import io.lumnik.hub.ask.MetricSchemaBuilder;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.YamlBody;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -348,7 +349,7 @@ class MetricUnitConversionIT {
     /** measure → figure, read from the metric's live view. */
     private Map<String, BigDecimal> figures() throws Exception {
         Map<String, BigDecimal> figures = new LinkedHashMap<>();
-        try (Connection c = adminDs.getConnection(); Statement st = c.createStatement();
+        try (Connection c = TenantReads.connection(adminDs, 1); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT * FROM " + MetricCompiler.viewName(METRIC))) {
             assertThat(rs.next()).isTrue();
             for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++)

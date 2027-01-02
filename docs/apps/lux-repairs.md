@@ -286,6 +286,10 @@ def57215  accounting  default   Completed  10  10   0        0             2026-
 • loss accepted 2026-12-28 18:54 by user 1 — the cells stay as written
 ```
 
+For a source of one file, accepting the last run is enough: it replaced every row of the runs before it, so they owe
+nothing any more. For any other source, each run keeps its own values: name the connector instead. Name it too when
+`lm status` still says that values are lost.
+
 Without an ID, `--connector` (and `--endpoint`) accepts every ended run of the source that still owes
 values. A run accepted already, or whose source was read again whole since, counts none:
 
@@ -383,7 +387,7 @@ business answer, `trust.reasons[].code` for the trust.
     | `could not be evaluated` | `unknown` | The hub could not read the sources of the figure. | The hub's log has a `lux:` line naming the part that failed. | `evaluation.error` |
     | `expected by HH:MM, not delivered` | `late` | The declared delivery did not come. The time is in the zone the source declares. The inbox has its decision. | Get the file sent. The next run reads it. | `delivery.missed` |
     | `last run failed` | `failed` | The source's last run failed. | `lm run list --connector <name>`, then `lm run get <id>`. Fix it and run again. | `run.failed` |
-    | `last computation failed` | `failed` | The metric's last computation failed. The figure is an older result, or there is none yet: then the business answer is `not computed yet`. | `lm metric get` shows the `last error:` line. The hub tries again on its own. | `metric.computation-failed` |
+    | `last computation failed` | `failed` | The metric's last computation failed. The figure is an older result, or there is none yet: then the business answer is `not computed yet`. | `lm metric get` shows the `last error:` line. The hub tries again on its own, and at once after a run that changes the rows. | `metric.computation-failed` |
 
 The worst reason sets the trust: `failed`, then `late`, `unknown`, `unwatched`. A source whose last
 run failed and whose file did not come shows both reasons.

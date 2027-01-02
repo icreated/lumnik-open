@@ -6,6 +6,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.RegisteredTables;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestTables;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.SchemaCardStore;
@@ -228,8 +229,8 @@ class EntitySpanIT {
 
     /** What the view shows of {@code lot}: the minutes in the condition, the first and last reading, the gap. */
     private List<String> lotRow(String lot) {
-        return Jdbc.queryOne(adminDs, "EntitySpanIT.view", LOT_ROW, ps -> ps.setString(1, lot), EntitySpanIT::row)
-            .orElseThrow();
+        return TenantReads.query(adminDs, 1, "EntitySpanIT.view", LOT_ROW, ps -> ps.setString(1, lot), EntitySpanIT::row)
+            .getFirst();
     }
 
     private static final String LOT_ROW = "SELECT exposed_minutes::text, "
@@ -244,8 +245,7 @@ class EntitySpanIT {
 
     /**
      * #2455: the latest reading holds as far as its stream is known to cover — the readings' « data as of » for the
-     * reader's tenant, at most its at_most — and no further. A read with no tenant (a background one) dates nothing: it
-     * holds nothing, as before.
+     * reader's tenant, at most its at_most — and no further.
      */
     @Test
     void theLatestReadingHoldsAsFarAsItsStreamAttests() throws SQLException {
@@ -261,7 +261,6 @@ class EntitySpanIT {
             .containsExactly("4", "10:16", "10:16", "60");
         assertThat(lotRowOfTheTenant("L-104")).as("put in at 10:48: nothing observed while inside yet")
             .containsExactly(null, null, null, null);
-        assertThat(lotRow("L-102")).as("a read naming no tenant dates nothing").containsExactly("0", null, null, "4");
 
         attests("10:40");
         assertThat(lotRowOfTheTenant("L-101")).as("read to 10:40: the 10:16 reading holds its 15 minutes, no more")

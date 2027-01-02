@@ -80,6 +80,18 @@ class JdbcConnectorValidatorTest {
             () -> "the refusal must name pk_columns, got: " + r.errors());
     }
 
+    /** #2893: a source table of 62 characters makes a hub table PostgreSQL cuts; {@code target} names it otherwise. */
+    @Test void aHubTablePostgresCuts_isRefused_andTargetAnswersIt() throws Exception {
+        String table = "{\"name\":\"%s\",\"schema\":\"public\",\"mode\":\"full\",\"pk_columns\":[\"id\"]%s}";
+        String tooLong = "a".repeat(62);
+        assertTrue(service.validate(mapper.readTree(JDBC_HEAD.formatted(table.formatted("a".repeat(61), "")))).isValid());
+        assertEquals(List.of("spec.source.tables[0].name"), service.validate(mapper.readTree(JDBC_HEAD.formatted(
+            table.formatted(tooLong, "")))).errors().stream().map(ValidationError::path).toList());
+        assertTrue(service.validate(mapper.readTree(JDBC_HEAD.formatted(table.formatted(tooLong, ",\"target\":\"short\"")))).isValid());
+        assertEquals(List.of("spec.source.tables[0].target"), service.validate(mapper.readTree(JDBC_HEAD.formatted(
+            table.formatted("orders", ",\"target\":\"" + tooLong + "\"")))).errors().stream().map(ValidationError::path).toList());
+    }
+
     /** The same question one rule over, safe by the same distance: mode=watermark, column empty. */
     @Test void watermarkColumnWrittenEmpty_isRefused() throws Exception {
         ValidationResult r = service.validate(mapper.readTree(JDBC_HEAD.formatted(

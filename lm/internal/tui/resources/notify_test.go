@@ -96,3 +96,35 @@ func TestEnabledColumn_isYesNoEverywhere(t *testing.T) {
 		t.Errorf(":integrations ENABLED = %q", got)
 	}
 }
+
+// A rule or a target stored with a warning (#2896): said where it stays, never as a toast that goes.
+func TestCreate_aWarningOfTheHubStays(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":4,"name":"typo","warnings":["no event of this hub matches 'run.fail'"]}`))
+	}))
+	defer srv.Close()
+	var toasts, errs []string
+	toast, onError := func(m string) { toasts = append(toasts, m) }, func(m string) { errs = append(errs, m) }
+	c := client.New(config.Context{Server: srv.URL})
+	answer := func(label string, mask bool, done func(string)) { done("x@y.z") }
+	n, i := NewNotify(nil, c, toast, onError), NewIntegrations(nil, c, toast, onError)
+	n.SetAsk(answer)
+	i.SetAsk(answer)
+
+	n.create()
+	i.create()
+
+	if len(toasts) != 0 {
+		t.Errorf("toasts = %q", toasts)
+	}
+	if len(errs) != 2 || !strings.HasPrefix(errs[0], "rule 4 added, but no event of this hub matches") ||
+		!strings.HasPrefix(errs[1], "typo registered, but no event of this hub matches") {
+		t.Errorf("said = %q", errs)
+	}
+}

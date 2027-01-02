@@ -248,8 +248,17 @@ in the ledger: wait on `lm run list -o json`, as above.
   manifest — see [Tenants, users & scopes](security/identity-admin.md).
 - **The ERP is untouched by lumnik either way.** Ingestion is read-only: nothing in this
   repository makes lumnik write to the source system.
-- **A replay switches the outputs back on.** A `kind: Process` is enabled when applied and fires
-  at once: webhooks and mail leave the platform. Apply the app layer to a *fresh* tenant with
-  that in mind, or run `lm process disable NAME` right after the apply.
+- **A process new to the tenant is on.** It fires at once: webhooks and mail leave the platform. Apply the
+  app layer to a *fresh* tenant with that in mind, or run `lm process disable NAME` right after the apply.
+- **One you disabled stays off.** Applying it again does not turn it on, and the apply says so. In a pipeline, look for
+  this line:
+
+  ```
+  $ lm process apply -f process.yaml
+  Applied process "litige-ouvert" → table connector.v_deskorder, emits decision.litige-ouvert
+  warning: still disabled, as it was before this apply: lm process enable litige-ouvert turns it on
+  ```
+
+  A `kind: Workflow` says the same.
 
 Reversing all of it is its own page: [Reversibility & exit](reversibility.md).

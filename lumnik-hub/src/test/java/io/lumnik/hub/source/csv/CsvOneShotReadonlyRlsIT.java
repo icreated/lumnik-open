@@ -46,11 +46,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>Read on a hand-rolled transaction ({@code BEGIN} / {@code SET LOCAL} / {@code COMMIT}, the
  * {@code ConnectorRunRlsIT} idiom) rather than through {@code TenantRlsScope}: {@code SET LOCAL}
- * is transaction-scoped, so a read needs its own transaction for the binding to bite. That still
- * holds under {@link RlsEnforcedProfile} specifically: its {@code getConfigOverrides()} re-enables
- * JTA enlistment for the readonly datasource, but only for callers that actually open a JTA
- * transaction — {@link #labelsAs} never does (it drives {@code BEGIN}/{@code COMMIT} on the raw
- * connection itself), so that fix changes nothing here either way.
+ * is transaction-scoped, so a read needs its own transaction for the binding to bite, and
+ * {@link #labelsAs} opens no JTA one.
  */
 @QuarkusTest
 @TestProfile(RlsEnforcedProfile.class)

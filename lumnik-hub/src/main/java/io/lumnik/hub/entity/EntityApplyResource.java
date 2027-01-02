@@ -18,6 +18,7 @@ import io.lumnik.hub.metric.MetricStore;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricOutcome;
 import io.lumnik.hub.process.MatchIndexes;
 import io.lumnik.hub.search.SearchIndexRevalidator;
+import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.tenant.RequireTenant;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -103,6 +104,12 @@ public class EntityApplyResource {
       throw new WebApplicationException(ApiErrors.badRequest("name has " + m.name().length()
           + " characters; at most " + MAX_NAME_LENGTH
           + " — its view v_<name> must fit PostgreSQL's 63-byte names"));
+    }
+    // #2893: the same of its columns: two that begin alike made the view ambiguous, a 500
+    for (String column : m.viewColumns()) {
+      SqlIdentifiers.cut(column).ifPresent(why -> {
+        throw new WebApplicationException(ApiErrors.badRequest("column '" + column + "' " + why + " — give it a shorter one"));
+      });
     }
 
     // A WRITE door asks allowsAll, not allowsAny. EntityReadResource is right to accept an overlap

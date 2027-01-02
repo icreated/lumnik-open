@@ -29,7 +29,7 @@ Kafka and SCIM are in the Pro build only: see [The two editions](editions.md).
 
 ## What is not finished
 
-Known defect of v1.28.0. It stays here until it is fixed.
+Known defect of v1.29.0. It stays here until it is fixed.
 
 | What happens | Until then |
 |---|---|

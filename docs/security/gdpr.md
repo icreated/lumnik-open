@@ -31,7 +31,7 @@ advice.
 | `connector.t_*` mirror tables | whatever your sources contain | kept until the connector is deleted; see the per-type list below |
 | Chat content (Pro) | the text of your workflows, and the name, columns and row count of each file loaded with `lm csv ingest`. **No row** | replaced when you apply or load again; removed with the workflow or the connector |
 | Dead letters | the raw payload of rows a run set aside, for any reason | kept with the connector; `lm dlq discard` marks an entry handled and keeps the payload |
-| Event outbox | entity name, a key hash, the operation. A decision also holds its message and its evidence: the values its Process names, which can be personal data (a customer's name in a message) | purged nightly past `LUMNIK_EVENTS_RETENTION_DAYS` (default 30). Except decisions: an open decision is kept, with its message and evidence, until someone acks it; an acked one goes one retention after its ack |
+| Event outbox | entity name, a key hash, the operation. A changed row of a table a [Workflow with entries](../apps/workflows-entries.md) follows also holds the values the Workflow reads: its status, and the columns its entries name. A decision also holds its message and its evidence: the values its Process names, which can be personal data (a customer's name in a message) | purged nightly past `LUMNIK_EVENTS_RETENTION_DAYS` (default 30). Except decisions: an open decision is kept, with its message and evidence, until someone acks it; an acked one goes one retention after its ack |
 | Closed periods | each subject's key, its figures and its tier | kept for good: no command deletes a [close](../apps/periods.md) |
 | Resolved identities | the source ids of each row, your corrections and their reasons | kept after the entity is deleted: only an operator can remove them, in the database |
 | Metric results | the groups of a materialised metric (a customer, a product) and their figures | removed with `lm metric delete` |
@@ -40,6 +40,7 @@ advice.
 | Delivered exports | the rows sent, in a file on your SFTP server or in your bucket | leaves lumnik: the hub never deletes a delivered file |
 | Workflow journal | each document's key and its changes of state | removed with `lm workflow rm` |
 | Emails | recipient, subject and text of each email sent or given up | purged nightly past `LUMNIK_EVENTS_RETENTION_DAYS` (default 30) |
+| The hub's log, while mail is [mocked](../email.md#delivery-what-to-expect) (the default) | every email in full: recipient, subject and text | kept as long as your containers' logs. Set the SMTP settings, or remove the rules, before real data arrives |
 | Audit trail | the acting user and what they wrote, read or exported. [What it records](index.md#the-audit-trail) | purged nightly past `LUMNIK_AUDIT_RETENTION_DAYS` (default 365, `0` = forever). No per-row erasure |
 | Webhook payloads | the column values a `kind: Process` template references, posted to the tenant's target URL (n8n, Make, your endpoint); HMAC-signed when a secret is set, otherwise protected only by that URL's TLS | leaves lumnik; retention is the receiver's |
 | Webhook delivery history | the posted payload and the receiver's response body, plus status and attempts | purged nightly past `LUMNIK_WEBHOOKS_DELIVERY_RETENTION_DAYS` (default 90, `0` = forever) |

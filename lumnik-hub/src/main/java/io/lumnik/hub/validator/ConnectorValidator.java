@@ -14,6 +14,11 @@ public interface ConnectorValidator {
     /** Declarative field-level schema, walked by ConfigDefRunner. */
     ConfigDef configDef();
 
+    /** What is wrong with {@code metadata.name}, for a kind that names a table after it. Default = nothing. */
+    default List<ValidationError> validateName(String name) {
+        return List.of();
+    }
+
     /**
      * Cross-field rules that can't be expressed declaratively. Default = no extra rules. {@code units}: the units of the
      * tenant the connector is applied from, which a hook's parameter naming a unit is read in (#2547 review).

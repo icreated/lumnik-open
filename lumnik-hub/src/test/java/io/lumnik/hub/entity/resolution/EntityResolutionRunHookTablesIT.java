@@ -12,8 +12,8 @@ import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
 import io.lumnik.hub.connector.runtime.SchemaRefreshSpy;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.lumnik.hub.testsupport.SharedTableFixture;
-import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
 import io.quarkus.agroal.DataSource;
@@ -75,7 +75,7 @@ class EntityResolutionRunHookTablesIT {
     String shared = "res904_shared_" + n;
     String unwritten = "t_res904_unwritten_" + n;   // never created: reading it fails
     String entity = "ResHook904x" + n;
-    registry.put(new EntityManifestParser().parse("""
+    SharedEntities.store("""
         kind: Entity
         name: %s
         sources:
@@ -94,12 +94,12 @@ class EntityResolutionRunHookTablesIT {
           cascade:
             - id: label
               exact: { fields: [label] }
-        """.formatted(entity, unwritten, shared, unwritten, shared)), null);
+        """.formatted(entity, unwritten, shared, unwritten, shared), null);
 
     try {
       runBothAndAwait(n, entity, shared);
     } finally {
-      registry.remove(entity);   // the JVM-wide registry: never leave an entity whose source cannot be read
+      SharedEntities.remove(entity);   // the JVM-wide registry: never leave an entity whose source cannot be read
     }
   }
 
@@ -147,7 +147,7 @@ class EntityResolutionRunHookTablesIT {
     long n = System.nanoTime();
     String table = "res904_reaped_" + n;
     String entity = "ResHook904r" + n;
-    registry.put(new EntityManifestParser().parse("""
+    SharedEntities.store("""
         kind: Entity
         name: %s
         sources:
@@ -161,7 +161,7 @@ class EntityResolutionRunHookTablesIT {
           cascade:
             - id: label
               exact: { fields: [label] }
-        """.formatted(entity, table, table)), null);
+        """.formatted(entity, table, table), null);
     UUID connector = csvConnector("res904-r-" + n, table, "row_id,label\n1,alpha-" + n + "\n2,beta-" + n + "\n");
     AtomicBoolean reaped = new AtomicBoolean();
     QuarkusMock.installMockForType(new RunTableStats() {
@@ -186,7 +186,7 @@ class EntityResolutionRunHookTablesIT {
             .containsExactlyInAnyOrder("1", "2");
       });
     } finally {
-      registry.remove(entity);
+      SharedEntities.remove(entity);
     }
   }
 

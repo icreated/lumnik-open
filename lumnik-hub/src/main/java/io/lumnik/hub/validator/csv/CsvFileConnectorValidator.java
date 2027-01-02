@@ -6,9 +6,11 @@ import io.lumnik.hub.connector.csv.CsvFileConnectorType;
 import io.lumnik.hub.connector.csv.CsvFileReader;
 import io.lumnik.hub.connector.csv.CsvFullRefresh;
 import io.lumnik.hub.connector.delivery.Expects;
+import io.lumnik.hub.connector.naming.Identifiers;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
 import io.lumnik.hub.connector.transport.AfterProcessAction;
 import io.lumnik.hub.connector.transport.LocalTransportRules;
+import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.validator.ConfigDef;
 import io.lumnik.hub.json.JsonNodes;
 import io.lumnik.hub.validator.ConfigDef.Importance;
@@ -29,6 +31,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -105,6 +108,18 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
             .closed();
     }
 
+    /** #2893: a csv connector's table is named after it; one PostgreSQL cuts was created, then never found again by a run. */
+    @Override
+    public List<ValidationError> validateName(String name) {
+        return tableProblem(name).map(why -> List.of(new ValidationError("metadata.name", Severity.ERROR, why,
+            List.of("Give the connector a shorter name")))).orElse(List.of());
+    }
+
+    /** Why a connector of this name could not write its table; empty when it could. */
+    public static Optional<String> tableProblem(String name) {
+        return SqlIdentifiers.cutHubTable(Identifiers.slug(name, "table"));
+    }
+
     /**
      * The cross-field catalogue. Each rule below is independent and self-contained — this method's
      * job is to name them in order, not to hold them. (S3776: the complexity was never tangled, it
@@ -118,6 +133,7 @@ public class CsvFileConnectorValidator implements ConnectorValidator {
 
         List<ValidationError> errs = new ArrayList<>();
         errs.addAll(localCannotRelocate(tKind, afterProc));
+        errs.addAll(ArchiveUnderTheSource.refused(spec));
         errs.addAll(localPathForm(tr));
         errs.addAll(linesConflicts(spec));
         errs.addAll(skipLeadingNeedsDeclaredColumns(spec));

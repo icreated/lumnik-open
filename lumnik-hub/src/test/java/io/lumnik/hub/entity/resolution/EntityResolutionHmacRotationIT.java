@@ -1,8 +1,7 @@
 package io.lumnik.hub.entity.resolution;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.entity.EntityManifestParser;
-import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
@@ -37,7 +36,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class EntityResolutionHmacRotationIT {
 
   @Inject EntityResolutionPass pass;
-  @Inject EntityRegistry registry;
   @Inject FingerprintHmacKey hmacKey;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
@@ -86,11 +84,12 @@ class EntityResolutionHmacRotationIT {
       st.execute("DELETE FROM core.entity_assertion WHERE entity_type = '" + ENTITY_TYPE + "'");
       st.execute("DELETE FROM core.entity_identity WHERE entity_type = '" + ENTITY_TYPE + "'");
     }
-    registry.put(new EntityManifestParser().parse(MANIFEST), null);
+    SharedEntities.store(MANIFEST, null);
   }
 
   @AfterEach
   void restoreKey() {
+    SharedEntities.remove(ENTITY_TYPE);
     live.keyId = originalKeyId;
     live.secret = originalSecret;
     live.init();

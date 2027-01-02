@@ -2,6 +2,7 @@ package io.lumnik.hub.metric;
 
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,6 +48,7 @@ class MetricOverTimeSeriesIT extends MetricOverTimeITSupport {
     /** The compute view's over_time columns, with the coverage set as a build sets it (null: not set). */
     List<List<String>> computed(String coverage, String where) {
         return Jdbc.transaction(adminDs, "MetricOverTimeSeriesIT.computed", (Jdbc.TxFunction<List<List<String>>>) c -> {
+            TenantReads.name(c, TENANT);
             if (coverage != null)
                 Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
                     ps.setString(1, OverTimeSql.SETTING);
@@ -150,6 +152,7 @@ class MetricOverTimeSeriesIT extends MetricOverTimeITSupport {
         applied(metric(WEEKLY.replace("by: [article]", "where: [quantite>100000]")));
         List<String> row = Jdbc.transaction(adminDs, "MetricOverTimeSeriesIT.ungrouped",
             (Jdbc.TxFunction<List<String>>) c -> {
+                TenantReads.name(c, TENANT);
                 Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
                     ps.setString(1, OverTimeSql.SETTING);
                     ps.setString(2, COVERAGE);
@@ -181,6 +184,7 @@ class MetricOverTimeSeriesIT extends MetricOverTimeITSupport {
         // quantite per article: STEADY 40, GAPPY 60, QUIET 40, NEW 5, LATE 8, (null) 28 — 181; 40 / 181 = 22.10 %
         List<String> steady = Jdbc.transaction(adminDs, "MetricOverTimeSeriesIT.across",
             (Jdbc.TxFunction<List<String>>) c -> {
+                TenantReads.name(c, TENANT);
                 Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
                     ps.setString(1, OverTimeSql.SETTING);
                     ps.setString(2, COVERAGE);

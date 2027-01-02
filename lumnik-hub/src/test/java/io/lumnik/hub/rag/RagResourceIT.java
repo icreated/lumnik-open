@@ -39,6 +39,8 @@ class RagResourceIT {
 
     @Test
     void postReindex_returns202() {
+        when(platformIndexer.hasModel()).thenReturn(true);
+
         given()
             .header("X-Lumnik-Roles", "lm_admin")
         .when()

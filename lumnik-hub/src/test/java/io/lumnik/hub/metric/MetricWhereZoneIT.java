@@ -3,6 +3,7 @@ package io.lumnik.hub.metric;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.sql.TemporalText;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,7 @@ class MetricWhereZoneIT extends MetricOverTimeITSupport {
     private String groups(String expression) {
         return Jdbc.transaction(adminDs, "MetricWhereZoneIT.groups", (Jdbc.TxFunction<String>) c -> {
             TemporalText.utcSession(c);
+            TenantReads.name(c, 1);
             return Jdbc.queryOne(c, "groups", "SELECT coalesce(string_agg(x, ' ' ORDER BY x), '') FROM (SELECT " + expression
                 + " AS x FROM " + MetricCompiler.viewName(METRIC) + ") g", _ -> {}, rs -> rs.getString(1)).orElseThrow();
         });

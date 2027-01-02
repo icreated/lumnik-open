@@ -1,6 +1,7 @@
 package io.lumnik.hub.connector.transport.s3;
 
 import io.lumnik.hub.connector.transport.AfterProcessAction;
+import io.lumnik.hub.connector.transport.ArchiveReadAgainException;
 import io.lumnik.hub.connector.transport.FileDescriptor;
 import io.lumnik.hub.connector.transport.FileSource;
 import io.lumnik.hub.connector.transport.SeekableSource;
@@ -70,8 +71,16 @@ public class S3FileSource implements FileSource, SeekableSource {
 
     /** The listing's filters, shared with {@link #stat}: a non-empty object with the suffix. */
     private boolean listable(S3Object o) {
-        return (suffix.isEmpty() || o.key().endsWith(suffix)) && o.size() > 0;
+        return lists(prefix, suffix, o.key()) && o.size() > 0;
     }
+
+    /** Whether a source of {@code prefix} and {@code suffix} lists {@code key}: a bucket is listed whole under its prefix. */
+    public static boolean lists(String prefix, String suffix, String key) {
+        return key.startsWith(prefix) && key.endsWith(suffix);
+    }
+
+    /** Where a file is archived when {@code archive_prefix} says nothing. */
+    public static final String ARCHIVE_PREFIX = "archive/";
 
     private static FileDescriptor descriptor(S3Object o) {
         return new FileDescriptor(o.key(), o.size(), o.lastModified(), o.eTag());
@@ -112,10 +121,11 @@ public class S3FileSource implements FileSource, SeekableSource {
             case DELETE -> s3.deleteObject(b -> b.bucket(bucket).key(file.path()));
             case MOVE -> {
                 String archiveBucket = (String) cfg.getOrDefault("archive_bucket", bucket);
-                String archivePrefix = (String) cfg.getOrDefault("archive_prefix", "archive/");
+                String archivePrefix = (String) cfg.getOrDefault("archive_prefix", ARCHIVE_PREFIX);
                 // Its own name and mtime (#1382): a copy onto an existing key replaces it, so a name that comes
                 // back every night would overwrite the earlier night's archive in silence.
                 String newKey = archivePrefix + file.archivedName();
+                if (archiveBucket.equals(bucket) && lists(prefix, suffix, newKey)) throw new ArchiveReadAgainException();
                 s3.copyObject(b -> b
                     .sourceBucket(bucket).sourceKey(file.path())
                     .destinationBucket(archiveBucket).destinationKey(newKey));

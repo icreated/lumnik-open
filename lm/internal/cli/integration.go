@@ -102,6 +102,7 @@ func newIntegrationCmd() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "registered: %s (id %d) — forwards subscribed events from now on\n",
 				created.Name, created.ID)
+			printWarnings(cmd, created.Warnings)
 			return nil
 		},
 	}

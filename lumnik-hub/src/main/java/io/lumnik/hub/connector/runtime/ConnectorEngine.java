@@ -846,6 +846,11 @@ public class ConnectorEngine {
         return true;
     }
 
+    /** The runs of this JVM nobody has cancelled yet: those {@link RunCancelRequests} asks the database about. */
+    List<UUID> uncancelledRuns() {
+        return liveRuns.entrySet().stream().filter(run -> !run.getValue().requested()).map(Map.Entry::getKey).toList();
+    }
+
     /** Since when a run of this JVM waits its turn to read a large answer (#2740); null when it does not, or is not live. */
     public Instant waitsTurnSince(UUID runId) {
         RunCancel live = liveRuns.get(runId);

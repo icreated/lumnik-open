@@ -6,11 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.lumnik.hub.connector.exceptions.ConnectorException;
+import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
+import io.lumnik.hub.connector.rest.pagination.CursorPaginationStrategy;
+import io.lumnik.hub.connector.rest.pagination.PagePaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.PaginationSupport;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** #1755: a REST answer in XML, read when the endpoint declares {@code response_format: xml} — PrestaShop's Webservice by default. */
 class XmlRestBodyParserTest {
@@ -39,7 +44,7 @@ class XmlRestBodyParserTest {
         """;
 
     private static JsonNode tree(String body, String responsePath) {
-        return new XmlRestBodyParser(responsePath).reparse(RestResponse.of(200, XML, body)).json();
+        return new XmlRestBodyParser(responsePath, List.of()).reparse(RestResponse.of(200, XML, body)).json();
     }
 
     @Test
@@ -60,6 +65,32 @@ class XmlRestBodyParserTest {
         String one = "<prestashop><products><product><id>7</id></product></products></prestashop>";
         assertThat(PaginationSupport.items(tree(one, "$.products.product"), "$.products.product"))
             .containsExactly(Map.of("id", "7"));
+    }
+
+    /** #2887: XML writes a flag as a text, so a JSON body's rule, a boolean or a refusal, would refuse every one of them. */
+    @ParameterizedTest
+    @CsvSource({"true, true", "1, true", "false, false", "0, false"})
+    void a_flag_pages_an_xml_answer(String written, boolean says) {
+        RestResponse page = new XmlRestBodyParser("$.orders.order", List.of()).reparse(RestResponse.of(200, XML,
+            "<answer><orders><order><id>7</id></order></orders><flag>" + written + "</flag><next>c2</next></answer>"));
+        RestRequest asked = RestRequest.get("/orders");
+        Map<String, String> paged = Map.of("response_path", "$.orders.order", "page_param", "page", "cursor_param", "after",
+            "cursor_path", "$.next", "has_more_path", "$.flag");
+
+        assertThat(new PagePaginationStrategy(paged).next(page, asked) != null).as("page, has_more_path").isEqualTo(says);
+        assertThat(new CursorPaginationStrategy(paged).next(page, asked) != null).as("cursor, has_more_path").isEqualTo(says);
+        assertThat(new PagePaginationStrategy(Map.of("response_path", "$.orders.order", "page_param", "page", "last_path", "$.flag"))
+            .next(page, asked) == null).as("page, last_path").isEqualTo(says);
+    }
+
+    @Test
+    void a_flag_that_says_neither_is_refused_by_its_key() {
+        RestResponse page = new XmlRestBodyParser("$.orders.order", List.of()).reparse(RestResponse.of(200, XML,
+            "<answer><orders><order><id>7</id></order></orders><flag>maybe</flag></answer>"));
+
+        assertThatThrownBy(() -> new PagePaginationStrategy(Map.of("response_path", "$.orders.order", "page_param", "page",
+            "last_path", "$.flag")).next(page, RestRequest.get("/orders"))).isInstanceOf(ConnectorException.class)
+            .hasMessageContaining("pagination.last_path must read true, false, 1 or 0").hasMessageNotContaining("maybe");
     }
 
     @Test
@@ -103,7 +134,7 @@ class XmlRestBodyParserTest {
     @Test
     void a_body_that_is_not_xml_is_refused_by_its_content_type_never_quoted() {
         RestResponse json = RestResponse.of(200, Map.of("Content-Type", List.of("application/json")), "{\"secret\":\"s3cr3t\"}");
-        assertThatThrownBy(() -> new XmlRestBodyParser("$.a").reparse(json))
+        assertThatThrownBy(() -> new XmlRestBodyParser("$.a", List.of()).reparse(json))
             .isInstanceOf(ConnectorException.class)
             .hasMessage("the response is not readable XML (Content-Type application/json)");
     }
@@ -127,12 +158,12 @@ class XmlRestBodyParserTest {
 
     private static String refusalFor(String contentType) {
         RestResponse json = RestResponse.of(200, Map.of("Content-Type", List.of(contentType)), "{}");
-        return assertThrows(ConnectorException.class, () -> new XmlRestBodyParser("$.a").reparse(json)).getMessage();
+        return assertThrows(ConnectorException.class, () -> new XmlRestBodyParser("$.a", List.of()).reparse(json)).getMessage();
     }
 
     @Test
     void an_error_status_is_refused_before_the_body_is_read() {
-        assertThatThrownBy(() -> new XmlRestBodyParser("$.a").reparse(RestResponse.of(401, XML, "<errors/>")))
+        assertThatThrownBy(() -> new XmlRestBodyParser("$.a", List.of()).reparse(RestResponse.of(401, XML, "<errors/>")))
             .hasMessageContaining("401");
     }
 

@@ -165,6 +165,25 @@ class ProcessApplyResourceIT {
     }
 
     /** #2304: a row Process that reads no window refuses a declared roll, and nothing is stored. */
+    /** #2889: an apply leaves the switch as it is, and says so — "applied, emits" read as "on". */
+    @Test
+    void applying_a_disabled_process_says_that_it_is_still_disabled() {
+        applyGold(MANIFEST).body("warnings", not(hasItem(containsString("still disabled"))));
+        enable("gold-arrive", false).statusCode(200);
+        for (String yaml : List.of(MANIFEST, MANIFEST + "# changed\n")) {
+            applyGold(yaml).body("warnings", hasItem("still disabled, as it was before this apply: lm process enable gold-arrive turns it on"));
+            given().header("X-Tenant-Id", "1").when().get("/api/processes").then()
+                .body("find { it.name == 'gold-arrive' }.enabled", is(false));
+        }
+        enable("gold-arrive", true).statusCode(200);
+        applyGold(MANIFEST).body("warnings", not(hasItem(containsString("still disabled"))));
+    }
+
+    private ValidatableResponse applyGold(String yaml) {
+        return given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml").body(yaml)
+            .when().post("/api/processes/apply").then().statusCode(200);
+    }
+
     @Test
     void aRowProcessReadingNoWindowRefusesRoll() {
         given().config(YamlBody.CONFIG).header("X-Tenant-Id", "1").contentType("application/yaml")

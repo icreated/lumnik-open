@@ -460,6 +460,23 @@ class CsvSftpConnectorIT {
         assertThat(sftp.execInContainer("sh", "-c", "ls " + home + "/again | wc -l").getStdout().trim()).isEqualTo("0");
     }
 
+    /** #2888: stored by no door that judges it, an archive in the folder read: the file is read once, and left where it is. */
+    @Test
+    @Order(48)
+    void sftp_archive_in_the_folder_read_is_not_made() throws Exception {
+        String home = "/home/" + USER + "/upload";
+        sftp.execInContainer("sh", "-c", "mkdir -p " + home + "/loop && printf 'row_id,email\\n1,a@x.com\\n' > " + home
+            + "/loop/day.csv && chown -R " + USER + " " + home + "/loop");
+        UUID id = moveConnector("loop", "/upload/loop/", "c1b_sftp_loop");
+
+        for (long read : new long[] {1, 0, 0}) {
+            assertThat(engine.runSync(id, new RunTrigger.Manual(1L))).isInstanceOf(RunStatus.Completed.class);
+            assertThat(lastRun(id, "records_in")).isEqualTo(read);
+            assertThat(lastRun(id, "files_not_archived")).isEqualTo(1L);
+        }
+        assertThat(sftp.execInContainer("sh", "-c", "ls " + home + "/loop").getStdout().trim()).isEqualTo("day.csv");
+    }
+
     private UUID moveConnector(String dir, String archive, String table) {
         Map<String, Object> transport = Map.of(
             "kind", "sftp", "host", sftp.getHost(), "port", sftp.getMappedPort(22),

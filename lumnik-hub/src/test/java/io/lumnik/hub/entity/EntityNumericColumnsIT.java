@@ -6,7 +6,6 @@ import io.lumnik.extraction.spi.ask.Disputed;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.AskToSqlAgent;
 import io.lumnik.hub.ask.EntitySchemaBuilder;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
@@ -16,7 +15,6 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,7 +44,6 @@ import static org.hamcrest.Matchers.not;
  * written.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class EntityNumericColumnsIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;

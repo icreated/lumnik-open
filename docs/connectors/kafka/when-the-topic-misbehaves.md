@@ -67,7 +67,7 @@ The message names the field. The payload shows what the producer sent.
 
 | The dead letter says | Do this |
 |---|---|
-| `field 'credit_limit' holds a string, and its column takes numbers` | correct the producer. If the change is meant to stay, delete the connector, apply it again, run it |
+| `field 'credit_limit' holds a string, and its column takes numbers` | correct the producer. If the change is meant to stay, start again [with a second connector](../kafka.md#before-you-delete-a-kafka-connector) |
 | `not UTF-8 text: a letter would be lost …` | the producer writes another encoding. Make it write UTF-8, then send the message again |
 | `a field has no name` | the message has an empty key, `"": …`. Correct the producer |
 | `field 'ctid' has a name PostgreSQL keeps for itself`, `field 'id' has a name the hub keeps` | rename the field in the producer |
@@ -152,6 +152,50 @@ $ lm run get 33244a00 > /dev/null
 - A **first** run on a topic whose start moved completes normally, and so does a run after
   `lm endpoint reset-cursor`: nothing was lost for this connector.
 - When it repeats: raise the topic's retention, or run more often.
+
+## A topic created again
+
+A topic deleted and created again under the same name has new messages, numbered from 0. The next run reads it from its first
+message. It ends **`Partial`** once, and says why:
+
+```text
+• run partial: acme.partners: the topic was deleted and created again since the last run — it is read from its first message. A message of the former topic that was not read yet is gone
+```
+
+- The rows of the former topic stay in the table, and the new messages land beside them. To have the new ones
+  alone, read them [with a second connector](../kafka.md#before-you-delete-a-kafka-connector): the history stays.
+- **Your broker must give its topics an id:** Kafka 2.8 or later does. Without it, the hub sees only a topic that holds fewer
+  messages than it had read. For any other, read the topic
+  [with a second connector](../kafka.md#before-you-delete-a-kafka-connector).
+
+### Created again just before an upgrade to v1.29.0 or later
+
+An older hub kept no id of the topic, so nothing proves it. The first run goes on from its position. When the first message is
+more recent than the last reading, the run ends `Partial` once, and names the offsets it did not read:
+
+```
+$ lm run get 2d5aec9a
+ID        CONNECTOR      ENDPOINT  STATUS   IN  OUT  SKIPPED  DEAD-LETTERS  STARTED           ENDED             COVERAGE
+2d5aec9a  acme-partners  default   Partial  4   4    0        0             2027-01-02 09:11  2027-01-02 09:11  2027-01-02 09:11
+• run partial: acme.partners: its first message is more recent than the last reading before the upgrade. If the topic was deleted and created again in between, these offsets were never read: [0] 0..3. Delete nothing: read the topic with a second connector, under another name, and keep this one for its history. A reset of this one would miss each new message that holds the same as an older row. If it was not, there is nothing to do
+```
+
+**The topic was not created again?** There is nothing to do.
+
+**It was created again?** Delete nothing: the rows already there may be the only ones left of the former topic.
+
+1. Read the topic [with a second connector](../kafka.md#before-you-delete-a-kafka-connector). Its own table holds every message
+   Kafka still has.
+2. Keep the first connector for its history, and stop it: `lm endpoint disable <connector>/default`.
+
+- **Do not add the two tables up.** The first one also holds the new messages it read since the topic was created again.
+- **Do not reset the first connector.** A new message that holds the same as an older row would be taken for it: the run ends
+  `Completed`, with one event too few.
+
+**You do not know?** Ask who runs the broker. You may read the topic with a second connector meanwhile: it changes nothing in
+the first one's table.
+
+**No such line, and you know the topic was created again?** Do the same. A producer that writes dates of its own hides it.
 
 ## An empty poll, and what it does not prove
 

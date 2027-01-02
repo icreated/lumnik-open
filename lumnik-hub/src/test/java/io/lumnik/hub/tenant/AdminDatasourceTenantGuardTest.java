@@ -108,6 +108,9 @@ class AdminDatasourceTenantGuardTest {
       e("ConnectorEngine:select:connector.connector",
           "whether SEVERAL tenants may ask for a scheduled run's place (#2762), so that one is kept for the others: a "
           + "count of tenants compared with one, and no row nor tenant is read back"),
+      e("RunCancelRequests:select:connector.connector_run",
+          "the cancels asked of another hub (#2894): which of the runs THIS hub is running, named by their ids, were asked to "
+          + "stop; ids only, and the ask itself was written under its caller's tenant_id"),
       e("ConnectorRunDispatcher:select:connector.connector_run",
           "the queue dispatcher (#952): the oldest queued run of ANY tenant, FOR UPDATE SKIP LOCKED; every write it "
           + "makes afterwards is scoped by that run's own tenant_id"),

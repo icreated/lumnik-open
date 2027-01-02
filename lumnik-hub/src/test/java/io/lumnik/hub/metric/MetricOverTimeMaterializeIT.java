@@ -4,6 +4,7 @@ import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.connector.rls.RlsEnforcedProfile;
 import io.lumnik.hub.metric.MetricFreshness.Verdict;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.AfterEach;
@@ -153,6 +154,7 @@ class MetricOverTimeMaterializeIT extends MetricOverTimeITSupport {
         built(WEEKLY);
         List<String> forged = Jdbc.transaction(adminDs, "MetricOverTimeMaterializeIT.forged",
             (Jdbc.TxFunction<List<String>>) c -> {
+                TenantReads.name(c, TENANT);
                 Jdbc.queryOne(c, "set", "SELECT set_config(?, '2030-01-01T00:00:00Z', true)",
                     ps -> ps.setString(1, OverTimeSql.SETTING), rs -> true);
                 return Jdbc.query(c, "read", "SELECT " + OUTPUTS + " FROM " + MetricCompiler.viewName(METRIC)

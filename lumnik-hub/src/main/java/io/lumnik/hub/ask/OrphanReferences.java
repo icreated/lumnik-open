@@ -20,12 +20,23 @@ import java.util.stream.IntStream;
  *
  * <p>Three writings are read: {@code NOT EXISTS (… x.id = r.ref)}, {@code r.ref NOT IN (SELECT …)}, and
  * {@code LEFT JOIN … ON x.id = r.ref WHERE x.id IS NULL}. Any other is the model's own.
+ *
+ * <p>#2962: the same order, on the other side of a {@code NOT IN}, hides every row: {@code x NOT IN (SELECT ref …)} is never
+ * true once one {@code ref} is empty. Whatever the question, the subquery gives the references there are.
  */
 final class OrphanReferences {
 
     /** What a condition joined by {@code AND} to its neighbours never goes past. */
     private static final Set<String> BRANCH_END = Set.of("or", "where", "on", "having", "when", "then", "else", "end", "case", "select",
         "from", "group", "order", "limit", "offset", "fetch", "window", "union", "intersect", "except", "join", "inner", "cross", "natural");
+
+    private static final Set<String> OR = Set.of("or");
+    /** What makes a subquery give other rows, not the same ones less its empty ones, once a {@code SELECT} of it is filtered. */
+    private static final Set<String> OTHER_ROWS = Set.of("limit", "offset", "fetch", "except");
+    /** Functions of one value, empty when it is; one that is not here is not told. */
+    private static final Set<String> OF_ONE_VALUE = Set.of("upper", "lower", "trim", "btrim", "ltrim", "rtrim", "initcap", "unaccent",
+        "reverse", "md5", "length", "abs", "round", "trunc", "floor", "ceil", "ceiling", "date");
+    private static final Set<String> QUANTIFIER = Set.of("all", "distinct");
 
     /** A column as the query writes it, from the token {@code first} to {@code last}. */
     private record Name(int first, int last) {}
@@ -35,10 +46,13 @@ final class OrphanReferences {
     private OrphanReferences() {}
 
     static String given(String sql, String question, SchemaCard card) {
-        if (sql == null || !OrphanReferenceIntent.in(question)) return sql;
+        if (sql == null) return null;
+        boolean orphans = OrphanReferenceIntent.in(question);
         List<Token> t = SqlLexer.tokenize(sql);
         List<Insert> inserts = new ArrayList<>();
         for (int i = 0; i + 2 < t.size(); i++) {
+            if (isPunct(t.get(i + 1), "(") && isKeyword(t.get(i + 2), "select") && isNotIn(t, i)) emptyLeftOut(inserts, sql, t, i + 1);
+            if (!orphans) continue;
             if (isKeyword(t.get(i), "not") && isKeyword(t.get(i + 1), "exists") && isPunct(t.get(i + 2), "(")) {
                 for (Name ref : outerColumns(t, i + 3, SqlFilters.matchingParen(t, i + 2), card))
                     before(inserts, sql, t, i, ref);
@@ -54,6 +68,58 @@ final class OrphanReferences {
         StringBuilder out = new StringBuilder(sql);
         for (Insert insert : inserts.reversed()) out.insert(insert.at(), insert.text());
         return out.toString();
+    }
+
+    /**
+     * Whether {@code in} or {@code all}, at {@code i}, keeps the rows a subquery does not give: {@code NOT IN},
+     * {@code NOT (x IN …)}, {@code <> ALL}. A {@code NOT} over several conditions does not say so of this one: it is left.
+     */
+    private static boolean isNotIn(List<Token> t, int i) {
+        if (i == 0) return false;
+        if (isKeyword(t.get(i), "all")) return isOp(t.get(i - 1), "<>") || isOp(t.get(i - 1), "!=");
+        if (!isKeyword(t.get(i), "in")) return false;
+        int operand = SqlFilters.operand(t, i - 1);
+        return isKeyword(t.get(i - 1), "not")
+            || Negations.around(t, operand < 0 ? i - 1 : operand, SqlFilters.matchingParen(t, i + 1)) == Negations.Sense.TURNED;
+    }
+
+    /** Each {@code SELECT} of the subquery opened at {@code open}, one column of a table, without its empty ones. */
+    private static void emptyLeftOut(List<Insert> inserts, String sql, List<Token> t, int open) {
+        int close = SqlFilters.matchingParen(t, open);
+        // « the last 3 orders » would be three others; an empty one left out after EXCEPT no longer takes away the one before it
+        if (close < 0 || MultipliedSumGuard.clauseEnd(t, open + 1, close, OTHER_ROWS) < close) return;
+        for (int select = open + 1; select < close && isKeyword(t.get(select), "select"); select++) {
+            int end = MultipliedSumGuard.clauseEnd(t, select + 1, close, MultipliedSumGuard.SET_OPERATION);
+            int item = SqlFilters.isAny(t.get(select + 1), QUANTIFIER) ? select + 2 : select + 1;
+            int from = MultipliedSumGuard.from(t, item, end);
+            Name ref = from < 0 ? null : selected(t, item, from);
+            if (ref != null) notNull(inserts, sql, t, ref, from, end);
+            select = end + 1 < close && SqlFilters.isAny(t.get(end + 1), QUANTIFIER) ? end + 1 : end;   // UNION ALL SELECT
+        }
+    }
+
+    /** The one column selected from {@code from} to {@code to}, its alias apart; an aggregate of it is another value, with or without the empty ones. */
+    private static Name selected(List<Token> t, int from, int to) {
+        if (to - from > 1 && isPunct(t.get(from + 1), "(") && !SqlFilters.isAny(t.get(from), OF_ONE_VALUE)) return null;
+        Name bare = name(t, from, to);
+        return bare != null || to - from < 2 ? bare : name(t, from, isKeyword(t.get(to - 2), "as") ? to - 2 : to - 1);
+    }
+
+    /** {@code ref IS NOT NULL} among the conditions of the {@code SELECT} whose {@code FROM} is at {@code from}. */
+    private static void notNull(List<Insert> inserts, String sql, List<Token> t, Name ref, int from, int end) {
+        int where = MultipliedSumGuard.clauseEnd(t, from + 1, end, ReaggregationGuard.FROM_END);
+        String condition = text(sql, t, ref) + " IS NOT NULL";
+        if (where == from + 1) return;   // FROM nothing: a query cut short
+        if (!isKeyword(t.get(where), "where")) {
+            inserts.add(new Insert(t.get(where - 1).end(), " WHERE " + condition));
+            return;
+        }
+        int stop = MultipliedSumGuard.clauseEnd(t, where + 1, end, ReaggregationGuard.FROM_END);
+        if (stop == where + 1) return;
+        boolean either = MultipliedSumGuard.clauseEnd(t, where + 1, stop, OR) < stop;
+        if (!either && said(t, ref, where + 1)) return;
+        if (either) inserts.add(new Insert(t.get(where + 1).start(), "("));
+        inserts.add(new Insert(t.get(stop - 1).end(), (either ? ")" : "") + " AND " + condition));
     }
 
     private static void before(List<Insert> inserts, String sql, List<Token> t, int condition, Name ref) {

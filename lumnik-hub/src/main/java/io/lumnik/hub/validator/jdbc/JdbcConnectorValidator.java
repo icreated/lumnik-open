@@ -9,6 +9,7 @@ import io.lumnik.hub.outbound.OutboundRefusedException;
 import io.lumnik.jdbc.spi.JdbcDialect;
 import io.lumnik.hub.connector.mapping.MapColumnsRules;
 import io.lumnik.hub.connector.registry.ConnectorTypeId;
+import io.lumnik.hub.sql.SqlIdentifiers;
 import io.lumnik.hub.validator.ConfigDef;
 import io.lumnik.hub.validator.ConfigDef.Importance;
 import io.lumnik.hub.validator.ConfigDef.Type;
@@ -148,6 +149,9 @@ public class JdbcConnectorValidator implements ConnectorValidator {
                     "another table of this connector already lands in connector.t_" + hub,
                     List.of("Name this table's hub table: target: <name>")));
             }
+            String named = "spec.source.tables[" + i + "]." + (merged.hasNonNull("target") ? "target" : "name");
+            SqlIdentifiers.cutHubTable(hub).ifPresent(why -> errs.add(new ValidationError(named, Severity.ERROR, why,
+                List.of("Name this table's hub table: target: <a shorter name>"))));
         }
     }
 

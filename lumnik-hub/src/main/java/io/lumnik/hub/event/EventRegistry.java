@@ -61,6 +61,28 @@ public class EventRegistry {
 
     public List<EventCatalog.EventDescriptor> all() { return events; }
 
+    /**
+     * The beginnings of the types a manifest names: a Process's or a Workflow's decisions, a Workflow's entries and its
+     * undeclared states. Each is followed by that name, so the beginning alone is no type.
+     */
+    private static final List<String> NAMED_BY_A_MANIFEST =
+        List.of(DecisionOutbox.DECISION_PREFIX, EventPatterns.ENTERED_PREFIX, EventPatterns.UNDECLARED_PREFIX);
+
+    /**
+     * What a subscription answers for a {@code pattern} no event of this hub can match (#2896): a sentence, or nothing. A
+     * warning, never a refusal: an operator's hook may publish a type of its own.
+     */
+    public Optional<String> nothingPublishes(String pattern) {
+        boolean known = events.stream().map(EventCatalog.EventDescriptor::type)
+            .filter(t -> !NAMED_BY_A_MANIFEST.contains(t + "."))
+            .anyMatch(t -> EventPatterns.matches(pattern, t));
+        boolean named = NAMED_BY_A_MANIFEST.stream()
+            .anyMatch(n -> !pattern.equals(n) && (pattern.startsWith(n) || EventPatterns.matches(pattern, n)));
+        return known || named ? Optional.empty() : Optional.of("no event of this hub matches '" + pattern
+            + "': nothing will arrive, unless a hook of yours publishes it. GET /api/platform/events lists the types;"
+            + " a Process or a Workflow adds its own, decision.* and workflow.*");
+    }
+
     public Optional<EventCatalog.EventDescriptor> find(String type) {
         return events.stream().filter(e -> e.type().equals(type)).findFirst();
     }

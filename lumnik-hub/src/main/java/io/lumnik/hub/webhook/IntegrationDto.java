@@ -20,9 +20,15 @@ public record IntegrationDto(
     long waiting,
     /** Since when the oldest of them waits, and when it is dropped, unsent. Absent when none waits, the second also when they are kept for ever. */
     @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime waitingSince,
-    @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime waitingDroppedAt
+    @JsonInclude(JsonInclude.Include.NON_NULL) OffsetDateTime waitingDroppedAt,
+    /** What a write says of an event type nothing publishes (#2896); absent when there is nothing to say, and on a read. */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> warnings
 ) {
     public static IntegrationDto from(WebhookEndpoint e, WebhookDeliveryRepository.Queue queue) {
+        return from(e, queue, List.of());
+    }
+
+    public static IntegrationDto from(WebhookEndpoint e, WebhookDeliveryRepository.Queue queue, List<String> warnings) {
         return new IntegrationDto(
             e.getId(),
             e.getName(),
@@ -33,7 +39,7 @@ public record IntegrationDto(
             e.isEnabled(),
             e.getSecretEncrypted() != null,
             e.getRestingUntil() != null && e.getRestingUntil().isAfter(OffsetDateTime.now()) ? e.getRestingUntil() : null,
-            queue.waiting(), queue.since(), queue.droppedAt()
+            queue.waiting(), queue.since(), queue.droppedAt(), warnings
         );
     }
 }

@@ -671,6 +671,54 @@ class CsvFullRefreshIT {
         assertThat(labels("t_refresh_stopped_gone")).isEqualTo(Map.of("new", 1200L));
     }
 
+    /**
+     * #2892: refused, then taken away. The next run found no file and no position: Completed, IN 0, and the figure the
+     * refused file contradicts was attested again. Every run fails until the file is back; an empty one is refused too.
+     */
+    @Test
+    void a_refused_file_taken_away_fails_the_run_until_it_is_back(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b", "C3,c", "C4,d");
+        UUID id = seed(file.toString(), "refresh_refused_gone", null);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        for (String[] cut : new String[][] {{"C1,a"}, {}}) {
+            write(file, cut);
+            assertThat(run(id)).as("%d rows left", cut.length).isInstanceOf(RunStatus.Failed.class);
+            Path away = Files.move(file, dir.resolve("away.csv"));
+
+            for (int night = 0; night < 2; night++) {
+                RunStatus gone = run(id);
+                assertThat(gone).isInstanceOf(RunStatus.Failed.class);
+                assertThat(((RunStatus.Failed) gone).message()).contains("ref.csv is gone, and the last run did not publish it")
+                    .contains("reset-cursor");
+            }
+            Files.move(away, file);
+        }
+        write(file, "C1,a", "C2,b", "C3,c", "C4,e");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        assertThat(codes("t_refresh_refused_gone")).containsExactly("C1=a", "C2=b", "C3=c", "C4=e");
+
+        Files.delete(file);
+        assertThat(run(id)).as("published, then gone: nothing is owed").isInstanceOf(RunStatus.Completed.class);
+    }
+
+    /** #2892: refused, then published with its header alone: gone after that, no file is waited for. */
+    @Test
+    void a_refused_file_published_without_a_row_is_not_waited_for(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("ref.csv");
+        write(file, "C1,a", "C2,b", "C3,c", "C4,d");
+        UUID id = seed(file.toString(), "refresh_refused_header", null);
+        run(id);
+        write(file);
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+        execSql(adminDs, "DELETE FROM connector.t_refresh_refused_header");   // nothing left to shrink: the guard lets it pass
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        Files.delete(file);
+
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+    }
+
     /** A refusal leaves a position mid-file too, once the file is longer than a chunk: the next run reads it whole. */
     @Test
     void a_refused_file_longer_than_a_chunk_is_read_whole_again(@TempDir Path dir) throws Exception {
@@ -940,6 +988,55 @@ class CsvFullRefreshIT {
         write(file, "C01,4200.00", "C02,4200.10");
         assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
         assertThat(contentCells(id)).as("read again whole from its first row, no cell emptied").isEqualTo("whole");
+    }
+
+    /**
+     * #2897: two exports in a row with a cell that does not read. The last one replaced every row of the first, so it owes
+     * alone, and accepting it is enough. Each run keeps the count of its own cells.
+     */
+    @Test
+    void of_two_exports_that_emptied_a_cell_only_the_last_owes(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("amounts.csv");
+        write(file, "C01,4200.00", "C02,4200.OO");
+        UUID id = seed(file.toString(), "cells_twice", null, AMOUNT);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        write(file, "C01,4200.0O", "C02,4200.10");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(cells(id)).containsExactly("null 1", "lost 1");
+    }
+
+    /** A run that does not publish replaces nothing: the one before still owes its own. */
+    @Test
+    void an_export_refused_leaves_the_one_before_owing(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("amounts.csv");
+        write(file, "C01,4200.OO", "C02,1", "C03,1", "C04,1", "C05,1");
+        UUID id = seed(file.toString(), "cells_refused", null, AMOUNT);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        write(file, "C01,4200.0O");   // four rows of five would go: more than max_removed
+        assertThat(run(id)).isInstanceOf(RunStatus.Failed.class);
+
+        assertThat(cells(id)).first().isEqualTo("lost 1");
+    }
+
+    /** A drop folder adds: each run keeps what it emptied. */
+    @Test
+    void a_drop_folder_keeps_the_loss_of_each_run(@TempDir Path dir) throws Exception {
+        write(dir.resolve("a.csv"), "C01,4200.OO");
+        UUID id = seed(dir.resolve("*.csv").toString(), "cells_folder", null, AMOUNT);
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+        write(dir.resolve("b.csv"), "C02,4200.OO");
+        assertThat(run(id)).isInstanceOf(RunStatus.Completed.class);
+
+        assertThat(cells(id)).containsExactly("lost 1", "lost 1");
+    }
+
+    /** {@code "<content_cells> <cell_errors>"} of each of the connector's runs, in order. */
+    private List<String> cells(UUID id) {
+        return Jdbc.query(adminDs, "cells", "SELECT coalesce(content_cells, 'null') || ' ' || cell_errors FROM "
+            + "connector.connector_run WHERE connector_id = ? ORDER BY started_at", ps -> ps.setObject(1, id), rs -> rs.getString(1));
     }
 
     /** A drop folder only adds: no read of it replaces what an earlier run emptied. */

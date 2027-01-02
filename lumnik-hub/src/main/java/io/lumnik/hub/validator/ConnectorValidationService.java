@@ -43,6 +43,7 @@ public class ConnectorValidationService {
 
         JsonNode spec = manifest.path("spec");
         List<ValidationError> all = new ArrayList<>();
+        all.addAll(v.validateName(manifest.path("metadata").path("name").asText()));
         all.addAll(ConfigDefRunner.run(v.configDef(), spec, "spec"));
         // Deliberately the RAW spec, and #552 is the measurement that says why: stripping its nulls
         // here — the one-place fix this door was the obvious home for — broke `rename: {id: null}`

@@ -44,8 +44,11 @@ class CanonicalColumnsConsumersInventoryTest {
   private static final Set<String> RECORDS_THE_RESULT = Set.of(
       "export/EntitySnapshotStreamer.java", "export/ExportDefinitionCheck.java");
 
-  /** #2330: what refuses a duration named like any column of the view, a formula's or a joined metric's included. */
-  private static final Set<String> NAMES_THE_VIEW = Set.of("metric/MetricValidator.java");
+  /**
+   * What judges the names of the view's columns and reads no value: #2330, a duration named like one of them, a formula's
+   * or a joined metric's included; #2893, a name PostgreSQL would cut.
+   */
+  private static final Set<String> NAMES_THE_VIEW = Set.of("entity/EntityApplyResource.java", "metric/MetricValidator.java");
 
   private static final Path ROOT =
       Path.of(System.getProperty("basedir", ".")).toAbsolutePath().resolve("src/main/java/io/lumnik/hub");

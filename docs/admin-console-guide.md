@@ -61,7 +61,7 @@ change a registration, use the HTTP door `/api/platform/integrations`:
 |---|---|---|
 | `name` | unique within the tenant | required |
 | `targetUrl` | the receiver's URL | required |
-| `eventTypes` | exact types or `.*` prefixes | required |
+| `eventTypes` | exact types or `.*` prefixes, one at least. The answer's `warnings` name a type no event of the hub has | required |
 | `authMode` | `HMAC` (`X-Lumnik-Signature: sha256=…`), `BEARER` (`Authorization: Bearer <secret>`), `NONE` | `HMAC` |
 | `secret` | the HMAC key or the bearer token; never returned (`hasSecret: true`) | none |
 | `platform` | `generic`, `make`, `zapier`, `n8n` — a label only (`lm integration add --platform`) | `generic` |
@@ -141,6 +141,7 @@ connector.run.partial
 connector.run.cancelled
 connector.run.failed
 metric.published
+workflow.entered
 platform.secret.created
 platform.secret.updated
 platform.secret.scoped
@@ -153,7 +154,8 @@ notification.mail.given-up
 
 Each entry also carries its module, a description and the payload fields. `decision.*` types
 are not in this list: each `kind:Process` and `kind:Workflow` names its own, and a `decision.*`
-subscription matches them when they fire. What each type means:
+subscription matches them when they fire. `workflow.entered` is followed by the Workflow's name and the entry's:
+subscribe to `workflow.entered.*`. What each type means:
 [the event registry](outputs.md#the-event-registry).
 
 ## Watch ingestion: runs, dead letters, live events

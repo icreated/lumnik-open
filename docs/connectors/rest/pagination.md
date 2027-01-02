@@ -109,7 +109,7 @@ pagination:
 ```
 
 - With `has_more_path`, the flag decides. It must read a boolean: a string there is refused as
-  `pagination.has_more_path must read a boolean, not a string`.
+  `pagination.has_more_path must read a boolean, not a string`. In an XML answer, it is `true` or `false`, `1` or `0`.
 - A flag that says "more" on a page with no cursor fails the run:
   `pagination.has_more_path says more pages, but cursor_path reads no cursor`.
 - Without `has_more_path`, the cursor decides: an empty or absent cursor ends the read. So does an

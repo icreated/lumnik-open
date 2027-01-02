@@ -219,7 +219,8 @@ public class AskToSqlAgent implements AskPort {
                 // the rule follows the ASKER's wording alone: the rewrite is the model's output, it may paraphrase
                 // "inclut" away (the rule stays) but it must not create a text search the asker did not ask for. A resolved
                 // follow-up searches a text only if the asker's own words did (FollowUp.accept)
-                String retry = chatPorts.get().chat(sqlPrompt(card, rewritten.strip(), question));
+                String retry = AskedText.apostrophesDoubled(
+                    chatPorts.get().chat(sqlPrompt(card, rewritten.strip(), question)), question);
                 if (passesGuard(retry)) rawSql = retry;
             }
         }
@@ -235,6 +236,7 @@ public class AskToSqlAgent implements AskPort {
 
         // the rules below read where a condition ends: a fence after the last one hid it from them (#2883)
         rawSql = SqlGuard.bare(rawSql);
+        rawSql = AskedText.apostrophesDoubled(rawSql, question);   // before anything lexes it (#2899)
 
         // #1098: a value the question names as a category, a status or a code is an equality, whatever the model wrote.
         // Before any guard reads the SQL: the domain guard then checks the value, and the SQL shown is the SQL that ran.
@@ -243,6 +245,7 @@ public class AskToSqlAgent implements AskPort {
             LOG.infof("ask: a named value searched as a pattern was made an equality (scope %s)", scope);
             rawSql = exact;
         }
+        rawSql = AskedText.wildcardsEscaped(rawSql, question);   // after the named values, which read the pattern as written (#2899)
         // #2841: an empty value is never the highest, and a day that bounds an open date is whole on a timestamp too
         rawSql = OpenDateGuard.canonical(RankedValues.emptyLast(rawSql, question), question);
         // #2883: what the question denies is left out, never another value kept; a negation keeps the rows whose cell is

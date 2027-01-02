@@ -2,6 +2,7 @@ package io.lumnik.hub.entity;
 
 import io.lumnik.common.error.Throwables;
 import io.lumnik.common.sql.Jdbc;
+import io.lumnik.hub.metric.MetricViewCompiler;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,6 +28,7 @@ public class StoredViewUpgrade {
   private static final Logger LOG = Logger.getLogger(StoredViewUpgrade.class);
 
   @Inject EntityViewCompiler views;
+  @Inject MetricViewCompiler metrics;
 
   /** After as many failures of its own an Entity is not looked at again before the next start: its sources may be large. */
   private static final int TRIES = 3;
@@ -42,8 +44,21 @@ public class StoredViewUpgrade {
     run();
   }
 
+  /** How many views an earlier hub compiled and this one has not yet, those it gave up included: none keeps to a tenant by itself. */
+  public int left() {
+    return views.ofAnEarlierForm().size() + metrics.withoutTheirTenant().size();
+  }
+
   /** The Entities whose view was compiled again, in name order. */
   synchronized List<String> run() {
+    for (String metric : metrics.withoutTheirTenant()) {
+      try {
+        metrics.sayItsTenant(metric, "2s");
+      } catch (RuntimeException e) {
+        LOG.infof("metric %s: its view of an earlier hub is not compiled again yet (%s): the next turn tries", metric,
+            Jdbc.failureText("StoredViewUpgrade", e));
+      }
+    }
     List<String> done = new ArrayList<>();
     for (String entity : views.ofAnEarlierForm()) {
       if (failures.getOrDefault(entity, 0) >= TRIES) continue;

@@ -1,6 +1,9 @@
 package io.lumnik.hub.search.projection;
 
 import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.AgroalConnectionFactoryConfiguration;
+import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.narayana.NarayanaTransactionIntegration;
 import io.lumnik.extraction.spi.search.ProjectionSink;
 import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.entity.EntityViewCompiler;
@@ -10,10 +13,14 @@ import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.restassured.specification.RequestSpecification;
+import jakarta.transaction.TransactionManager;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 
@@ -170,5 +177,22 @@ final class SearchProjectionItSupport {
             ps.setString(2, name);
             ps.executeUpdate();
         }
+    }
+
+    /**
+     * {@code ds}'s database, role and transactions behind a pool of one connection: a reader that asks for a second one while
+     * it holds the first waits in vain (#2988).
+     */
+    static AgroalDataSource ofOneConnection(AgroalDataSource ds, TransactionManager transactions,
+                                            TransactionSynchronizationRegistry registry) throws SQLException {
+        AgroalConnectionFactoryConfiguration to = ds.getConfiguration().connectionPoolConfiguration().connectionFactoryConfiguration();
+        return AgroalDataSource.from(new AgroalDataSourceConfigurationSupplier().connectionPoolConfiguration(pool -> pool
+            .maxSize(1).acquisitionTimeout(Duration.ofSeconds(2))
+            .transactionIntegration(new NarayanaTransactionIntegration(transactions, registry))
+            .connectionFactoryConfiguration(f -> {
+                f.jdbcUrl(to.jdbcUrl()).principal(to.principal());
+                to.credentials().forEach(f::credential);
+                return f;
+            })));
     }
 }

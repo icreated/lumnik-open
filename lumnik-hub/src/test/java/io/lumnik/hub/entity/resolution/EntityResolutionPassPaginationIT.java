@@ -1,14 +1,13 @@
 package io.lumnik.hub.entity.resolution;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
-import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -41,7 +40,6 @@ class EntityResolutionPassPaginationIT {
   }
 
   @Inject EntityResolutionPass pass;
-  @Inject EntityRegistry registry;
   @Inject @DataSource("admin") AgroalDataSource adminDs;
 
   private static final String ENTITY_TYPE = "respagit620";
@@ -72,7 +70,12 @@ class EntityResolutionPassPaginationIT {
           + "\"CUSTOMER_ID\" text, \"EMAIL_COL\" text)");
       st.execute("DELETE FROM core.entity_identity WHERE entity_type = '" + ENTITY_TYPE + "'");
     }
-    registry.put(new EntityManifestParser().parse(MANIFEST), null);
+    SharedEntities.store(MANIFEST, null);
+  }
+
+  @AfterEach
+  void removeEntities() {
+    SharedEntities.remove(ENTITY_TYPE);
   }
 
   private void insertRow(long tenant, String customerId, String email) throws Exception {

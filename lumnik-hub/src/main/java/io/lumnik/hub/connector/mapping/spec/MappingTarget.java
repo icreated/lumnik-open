@@ -1,6 +1,8 @@
 package io.lumnik.hub.connector.mapping.spec;
 
+import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.mapping.writer.HybridJsonbSpec;
+import io.lumnik.hub.sql.SqlIdentifiers;
 
 import java.util.List;
 import java.util.Map;
@@ -53,6 +55,11 @@ public record MappingTarget(
       if (key != null && onConflict != OnConflict.SKIP) {
         throw new IllegalArgumentException("a keyed table upserts on its key; on-conflict " + onConflict + " does not apply");
       }
+      // whoever builds it (#2893): a door refuses the name first, and a connector stored before it did, or through another
+      // one, was created under the cut name and never found again
+      SqlIdentifiers.cut(name).ifPresent(why -> {
+        throw new ConfigValidationException("the hub table " + schema + "." + name + " " + why + " — give it a shorter name");
+      });
     }
 
     public Table(String schema, String name, boolean autoSchema, OnConflict onConflict, List<Index> indexes) {

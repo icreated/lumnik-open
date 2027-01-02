@@ -266,7 +266,8 @@ public class ProcessApplyResource {
             // a column it joins from a metric, in its measure's (#2515): the units it was checked against, held
             ProcessUnits.record(c, tenant, m.name(),
                 entity == null ? Map.of() : ProcessUnits.snapshot(ProcessUnits.conditions(p), units, vocabulary));
-            UUID id = store.idOf(c, tenant, m.name());
+            Watching stored = store.findWatching(c, tenant, m.name()).orElseThrow();   // the apply keeps the switch as it is
+            UUID id = stored.id();
             ProcessWatchStore.drop(c, tenant, id);
             Optional<RowWatchStore.Watch> w = RowWatchStore.lock(c, tenant, id);
             boolean reset = w.isEmpty() || !fingerprint.equals(w.get().fingerprint());
@@ -275,13 +276,13 @@ public class ProcessApplyResource {
             // anchor now (#2304)
             MetricJoinWatch.anchorDoor(c, tenant, id, windows, w.map(RowWatchStore.Watch::anchors).orElse(List.of()),
                 reset);
-            return new OnRows(id, reset);
+            return new OnRows(id, reset, stored.process().enabled());
         });
         if (applied.reset()) baselineNow(applied.id(), m.name());
         // The store writes raw JDBC, so nothing else records the apply (#1234).
         audit.record("Process", m.name(), "APPLY", Map.of(
             "scope", m.scope(), "table", m.onTable(), "manifest_sha256", AuditRecorder.sha256(body)));
-        List<String> warnings = new ArrayList<>();
+        List<String> warnings = new ArrayList<>(stillDisabled(applied.enabled(), m.name()));
         if (keyless) warnings.add(RowIdentity.NO_KEY_WARNING);
         if (entity != null) warnings.addAll(matchIndexes.pendingAndBuild(entity, wantedIndexes));
         // #2476: a condition over a unit read per row and held to none, or over two units that differ, never refused
@@ -395,8 +396,15 @@ public class ProcessApplyResource {
         }
     }
 
-    /** A row Process applied: its id, and whether its baseline starts again. */
-    private record OnRows(UUID id, boolean reset) {}
+    /** A row Process applied: its id, whether its baseline starts again, and whether it is on. */
+    private record OnRows(UUID id, boolean reset, boolean enabled) {}
+
+    /** A Process on a metric applied: its id when its watch starts again and owes its recheck, else null; and whether it is on. */
+    private record OnMetric(UUID recheck, boolean enabled) {}
+
+    private static List<String> stillDisabled(boolean enabled, String name) {
+        return enabled ? List.of() : List.of(ApplyDoorSupport.stillDisabled("process", name));
+    }
 
     /**
      * A baseline the door has just started, taken before it answers when the table is small (#2287 review): a run
@@ -422,8 +430,7 @@ public class ProcessApplyResource {
      */
     private Response applyOnMetric(long tenant, ProcessManifest m, String body) {
         StoredProcess p = ProcessManifestStore.stored(m, true);
-        // the id of a Process whose watch starts again and owes its recheck; null when an identical re-apply kept it
-        UUID recheck = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnMetric", c -> switch (
+        OnMetric applied = Jdbc.transaction(adminDs, "ProcessApplyResource.applyOnMetric", c -> switch (
             fit.check(c, tenant, p, ScopeGrants::allows)) {
             case Unfit u -> throw new WebApplicationException(ApiErrors.badRequest(u.reason()));
             case Fits fits -> {
@@ -438,15 +445,18 @@ public class ProcessApplyResource {
                 ApplyScopeBoundary.refuseUnlessApplied(
                     store.upsert(c, tenant, m, body, ScopeGrants.granted().orElse(null)));
                 ProcessUnits.record(c, tenant, m.name(), units);
-                UUID id = store.idOf(c, tenant, m.name());
+                Watching stored = store.findWatching(c, tenant, m.name()).orElseThrow();
+                UUID id = stored.id();
                 RowWatchStore.drop(c, tenant, id);   // on a metric, a Process reads no rows (#2287)
-                yield evaluator.reset(c, tenant, new Watching(id, p), fits, moved ? UNITS_MOVED : null) ? id : null;
+                boolean again = evaluator.reset(c, tenant, new Watching(id, p), fits, moved ? UNITS_MOVED : null);
+                yield new OnMetric(again ? id : null, stored.process().enabled());
             }
         });
         audit.record("Process", m.name(), "APPLY", Map.of(
             "scope", m.scope(), "metric", m.onMetric(), "manifest_sha256", AuditRecorder.sha256(body)));
-        if (recheck != null) recheck(tenant, recheck, m.name());
-        return Response.ok(new ApplyResult(m.name(), null, m.onMetric(), m.emitType(), List.of())).build();
+        if (applied.recheck() != null) recheck(tenant, applied.recheck(), m.name());
+        return Response.ok(new ApplyResult(m.name(), null, m.onMetric(), m.emitType(),
+            stillDisabled(applied.enabled(), m.name()))).build();
     }
 
     /** The recheck after a door's commit (spec §8): for latency only, the obligation it ends is the sweep's net. */

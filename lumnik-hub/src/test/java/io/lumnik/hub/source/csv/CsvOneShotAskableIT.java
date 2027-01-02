@@ -29,12 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the corpus. Each assertion is one move of the spec; together they are the WOW's receipt.
  *
  * <p><b>Not the readonly role, and not RLS.</b> This class runs on the default {@code %test}
- * profile, where the {@code readonly} datasource connects as {@code lumnik_app} and does not
- * enlist in JTA (application.properties, {@code %test} lines) — so the role whose grants are
- * SqlGuard's physical firewall is never the one connecting, and {@code TenantRlsScope}'s
- * transaction-scoped {@code SET LOCAL} is discarded before the query.
- * {@code ReadonlyDatasourceEnlistmentContractTest} says as much in its own javadoc: the test
- * profile cannot reproduce the production posture. Those two guarantees are proven, on the
+ * profile, where the {@code readonly} datasource connects as {@code lumnik_app}, which row-level
+ * security does not bind (application.properties, {@code %test} lines) — so the role whose grants are
+ * SqlGuard's physical firewall is never the one connecting. Those two guarantees are proven, on the
  * RLS-enforced harness with the real roles, by {@link CsvOneShotReadonlyRlsIT} — this class
  * deliberately does not restate them, it would only pretend to.
  */

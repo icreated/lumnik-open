@@ -1,6 +1,7 @@
 package io.lumnik.hub.rag;
 
 import io.lumnik.common.security.ScopeAccess;
+import io.lumnik.hub.sql.TenantRlsScope;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
@@ -16,19 +17,16 @@ import jakarta.transaction.Transactional;
 @ApplicationScoped
 public class StoredChunks {
 
-    private static final String TENANT =
-        "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint";
-
     @Inject EntityManager em;
 
     @Transactional
     public long countVisible() {
         var granted = ScopeAccess.granted();
         var query = granted.isPresent()
-            ? em.createNativeQuery("SELECT count(*) FROM rag.chunk WHERE " + TENANT
+            ? em.createNativeQuery("SELECT count(*) FROM rag.chunk WHERE " + TenantRlsScope.OWN_ROWS
                 + " AND tags && CAST(string_to_array(?1, ',') AS text[])")
                 .setParameter(1, String.join(",", granted.get()))
-            : em.createNativeQuery("SELECT count(*) FROM rag.chunk WHERE " + TENANT);
+            : em.createNativeQuery("SELECT count(*) FROM rag.chunk WHERE " + TenantRlsScope.OWN_ROWS);
         return ((Number) query.getSingleResult()).longValue();
     }
 }

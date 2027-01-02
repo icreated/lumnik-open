@@ -14,7 +14,6 @@ import io.lumnik.llm.spi.ChatPort;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.Statement;
@@ -27,8 +26,6 @@ import io.lumnik.hub.testsupport.YamlBody;
 import io.lumnik.testkit.auth.TestIdentity;
 
 @QuarkusTest
-// Production enlists the readonly connection; %test disables it, so a shared snapshot cannot be shown there.
-@TestProfile(ReadonlyTransactionsProfile.class)
 class DisputedRowsSnapshotIT {
 
     @Inject AskToSqlAgent agent;

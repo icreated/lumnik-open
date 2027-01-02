@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 
@@ -27,7 +28,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Buffers one part in memory and owns the multipart upload that, until committed, is the S3
@@ -52,6 +55,9 @@ class S3UploadStream extends OutputStream {
     static final int MAX_PARTS = 10_000;
     static final int PART_ATTEMPTS = 3;
 
+    /** The object's metadata that says which upload wrote it (#2898): see {@link #mine}. */
+    private static final String MARK = "lumnik-upload";
+
     /** What a successful {@link #finish()} got back from the store. */
     record Published(String etag, String versionId) {}
 
@@ -60,9 +66,12 @@ class S3UploadStream extends OutputStream {
     private final String key;
     private final byte[] buffer;
     private final List<CompletedPart> parts = new ArrayList<>();
+    /** This upload's own, never another's, whatever bytes the other holds. */
+    private final String mark = UUID.randomUUID().toString();
 
     private int filled;
     private String uploadId;
+    private boolean asked;
     private boolean closed;
 
     S3UploadStream(S3Client s3, String bucket, String key, int partSize) {
@@ -120,7 +129,7 @@ class S3UploadStream extends OutputStream {
     private void uploadBufferAsPart() {
         if (uploadId == null) {
             uploadId = s3.createMultipartUpload(r -> r.bucket(bucket).key(key)
-                .checksumAlgorithm(ChecksumAlgorithm.SHA256)).uploadId();
+                .checksumAlgorithm(ChecksumAlgorithm.SHA256).metadata(Map.of(MARK, mark))).uploadId();
         }
         int partNumber = parts.size() + 1;
         String checksum = base64(sha256(buffer, filled));
@@ -155,19 +164,37 @@ class S3UploadStream extends OutputStream {
     Published finish() {
         if (uploadId == null) {
             byte[] digest = sha256(buffer, filled);
+            asked = true;
             PutObjectResponse response = s3.putObject(r -> r.bucket(bucket).key(key)
                     .ifNoneMatch("*")
                     .checksumSHA256(base64(digest))
-                    .metadata(Map.of("lumnik-sha256", HexFormat.of().formatHex(digest))),
+                    .metadata(Map.of("lumnik-sha256", HexFormat.of().formatHex(digest), MARK, mark)),
                 bufferedBody());
             return new Published(response.eTag(), response.versionId());
         }
         if (filled > 0) uploadBufferAsPart();
+        asked = true;
         CompleteMultipartUploadResponse response = s3.completeMultipartUpload(r -> r.bucket(bucket).key(key)
             .uploadId(uploadId)
             .ifNoneMatch("*")
             .multipartUpload(m -> m.parts(parts)));
         return new Published(response.eTag(), response.versionId());
+    }
+
+    /** Whether the store was asked to publish the object: before that, nothing of this upload is under the key. */
+    boolean asked() {
+        return asked;
+    }
+
+    /**
+     * #2898: what this upload published when the object under the key carries its mark: the store wrote it and its answer
+     * was lost, so the client, trying again by itself, met it. Empty when it is another's. A store that does not
+     * give it back (a write-only account, no answer, gone since) says nothing of whose it is: its failure is thrown.
+     */
+    Optional<Published> mine() {
+        HeadObjectResponse there = s3.headObject(r -> r.bucket(bucket).key(key));
+        return mark.equals(there.metadata().get(MARK)) ? Optional.of(new Published(there.eTag(), there.versionId()))
+            : Optional.empty();
     }
 
     /** Best-effort: discards the parts of the upload this instance owns. A cleanup failure must

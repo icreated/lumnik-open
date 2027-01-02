@@ -2,13 +2,11 @@ package io.lumnik.hub.connector.mapping.writer;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.tenant.TenantContext;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.connector.mapping.spec.MappingTarget;
 import io.lumnik.hub.sql.TenantRlsScope;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import jakarta.transaction.UserTransaction;
 import org.junit.jupiter.api.Test;
@@ -29,10 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * prepared a read of the table inside a transaction (pgjdbc prepares server-side after five runs) answered "cached plan
  * must not change result type" once — the due sweep's page on the readonly pool missed a tick that way. The readonly
  * pool keeps no server-side plan ({@code prepareThreshold=0}), so no DDL can leave it a stale one, whoever runs it.
- * The test profile reads without transactions, where pgjdbc heals by itself: hence {@link ReadonlyTransactionsProfile}.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class DynamicTableWriterPlanCacheIT {
 
     @Inject DynamicTableWriter writer;

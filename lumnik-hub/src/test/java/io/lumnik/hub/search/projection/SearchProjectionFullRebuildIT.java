@@ -11,6 +11,8 @@ import io.lumnik.hub.testsupport.RegisteredTables;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import jakarta.transaction.TransactionManager;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.lumnik.hub.search.projection.SearchProjectionItSupport.matchEntityYaml;
+import static io.lumnik.hub.search.projection.SearchProjectionItSupport.ofOneConnection;
 import static io.lumnik.hub.search.projection.SearchProjectionItSupport.replaceViewAsAnOlderHubCompiledIt;
 import static io.lumnik.hub.search.projection.SearchProjectionItSupport.searchIndexYaml;
 import static io.lumnik.hub.search.projection.SearchProjectionItSupport.unique;
@@ -61,6 +64,8 @@ class SearchProjectionFullRebuildIT {
     @Inject EntityRegistry registry;
     @Inject SearchProjectionMarkStore markStore;
     @Inject SearchProjectionStateStore stateStore;
+    @Inject TransactionManager transactions;
+    @Inject TransactionSynchronizationRegistry synchronizations;
 
     // -- match: mode fixtures (code/name/city) -------------------------------------------------
 
@@ -719,8 +724,9 @@ class SearchProjectionFullRebuildIT {
         replaceViewAsAnOlderHubCompiledIt(adminDs, entityName, table, null);
 
         RecordingSink sink = new RecordingSink();
-        SearchProjectionWorker worker = workerWith(sink, markStore, stateStore, adminDs, readonlyDs, registry);
-        worker.rebuild(tenant, idxName);
+        try (AgroalDataSource one = ofOneConnection(readonlyDs, transactions, synchronizations)) {
+            workerWith(sink, markStore, stateStore, adminDs, one, registry).rebuild(tenant, idxName);
+        }
 
         SearchProjectionState state = stateStore.find(tenant, idxName).orElseThrow();
         assertThat(state.status()).isEqualTo("degraded");

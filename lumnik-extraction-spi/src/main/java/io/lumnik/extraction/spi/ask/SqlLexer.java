@@ -44,8 +44,8 @@ public final class SqlLexer {
         while (i < n) {
             char c = sql.charAt(i);
             if (isAsciiWhitespace(c))            { i++; continue; }
-            if (sql.startsWith("--", i))         { i = skipLineComment(sql, i, n); continue; }
-            if (sql.startsWith("/*", i))         { i = skipBlockComment(sql, i, n); continue; }
+            int comment = pastComment(sql, i);
+            if (comment > i)                     { i = comment; continue; }
             if (c == '\'')                       { i = readString(sql, i, n, out); continue; }
             if (c == '"')                        { i = readQuotedIdent(sql, i, n, out); continue; }
             if (isIdentStart(c))                 { i = readIdent(sql, i, n, out); continue; }
@@ -53,6 +53,12 @@ public final class SqlLexer {
             i = readOperatorOrPunct(sql, i, out);
         }
         return out;
+    }
+
+    /** Past the comment that opens at {@code i}, or {@code i} when none does. */
+    public static int pastComment(String sql, int i) {
+        if (sql.startsWith("--", i)) return skipLineComment(sql, i, sql.length());
+        return sql.startsWith("/*", i) ? skipBlockComment(sql, i, sql.length()) : i;
     }
 
     /**

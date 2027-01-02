@@ -9,6 +9,7 @@ import io.lumnik.hub.entity.EntityViewCompiler;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -149,6 +150,7 @@ class MetricPeriodsSeriesIT {
     /** {@code query}'s rows, the coverage set as a build sets it (null: not set). */
     List<List<String>> read(String coverage, String query) {
         return Jdbc.transaction(adminDs, "MetricPeriodsSeriesIT.read", (Jdbc.TxFunction<List<List<String>>>) c -> {
+            TenantReads.name(c, TENANT);
             if (coverage != null)
                 Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
                     ps.setString(1, OverTimeSql.SETTING);

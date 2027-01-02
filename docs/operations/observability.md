@@ -32,8 +32,13 @@ The `/q/*` endpoints answer on the hub's **management port, 9000**, and nowhere 
   the metrics, or `kubectl port-forward deploy/<release>-hub 9000` on a cluster. A hub in dev mode
   serves them on 9002.
 
-`GET /api/platform/health` returns the same module data plus the Search provider's state, and
-[the keys that are not the right ones](backup-restore.md#started-with-other-keys), for a monitoring probe. It needs an `lm_integrator` token. The exception is a Helm install set to
+`GET /api/platform/health` returns the same module data, for a monitoring probe, plus:
+
+- the state of the Search provider;
+- `keys`: [the keys that are not the right ones](backup-restore.md#started-with-other-keys);
+- `views`: [the views left to bring up to date](../recipes/analyze-the-database.md#views-left-after-an-upgrade) after an upgrade.
+
+It needs an `lm_integrator` token. The exception is a Helm install set to
 dev-bypass: there **every** endpoint answers without one
 ([Security](../security/index.md#before-you-expose-the-hub)).
 
@@ -85,6 +90,7 @@ Besides the JVM and HTTP meters, the hub emits:
 | `lumnik_event_consumer_lag_seconds` | `consumer` | every minute: the age of the first event this consumer has not read, `0` when it read all it may |
 | `lumnik_events_held` | `cause` (`open_transaction`, `restored_database`) | every minute: the events no consumer may read yet. `open_transaction`: held for more than 2 minutes behind an older database transaction. `restored_database`: written on another PostgreSQL server, before a restore |
 | `lumnik_events_check_age_seconds` | — | continuously: the time since the hub last read the two gauges above, or since it started. Normally about a minute |
+| `lumnik_metric_materialize_total` | `outcome` (`published`, `superseded`, `ddl_preempted`, `timeout`, `error`, `skipped`) | a computation of a [materialised metric](../apps/metrics.md#heavy-metrics) ends. Watch `timeout` and `error`: the figure served is an older one |
 | `lumnik_search_projection_lag_seconds` | — | age of the oldest change not yet in a search index |
 | `lumnik_search_projection_lagging_indexes` | — | how many search indexes have a pending change |
 | `lumnik_search_rebuild_total` | `outcome` | a search index rebuild ends |
@@ -138,6 +144,7 @@ runs at the cadence that property sets; the others are fixed.
 |---|---|---|---|
 | Connector scheduler | every 1 min | | starts each connector whose `spec.schedule` is due; marks runs left `Running` by a dead process as `Failed`; logs a warning when a tenant's scheduled endpoints have waited 5 minutes for [its own runs](../connectors/index.md#several-runs-at-once) |
 | Connector run queue | every 5 s | `lumnik.run-queue.poll-interval` | starts queued manual connector runs ([run queue](upgrade.md#turning-on-the-run-queue)) |
+| Run cancels | every 2 s | `lumnik.run-cancel.every` | cancels the runs of this hub that another hub was asked to cancel |
 | Expected deliveries | every 15 min | `lumnik.delivery.sweep.every` | judges each [expected delivery](../connectors/expected-delivery.md#a-file-that-did-not-come-an-expected-delivery): opens the decision of a file that did not come. The end of a run judges its own connector at once; this catches the rest |
 | Metric builds | every 5 s | `lumnik.metric.materialize.drain-every` | computes the [materialised metrics](../apps/metrics.md) a run or an apply made due, one at a time |
 | Metric sweep | every 1 min | `lumnik.metric.materialize.sweep-every` | checks each materialised metric of each tenant against what it reads: a build when a run changed it, a newer `data as of` when runs only landed. It catches what a run's own trigger missed |

@@ -41,6 +41,8 @@ lm integration test <ID>          # fires a real POST at the target, result inli
 - `--events` takes exact types or a prefix ending in `.*` (default `decision.*`). The
   [registry below](#the-event-registry) is the vocabulary. `decision.*` reaches `decision.` plus
   something. A `*` anywhere else, like `decision.cold-room-*`, is refused: it would never match.
+- A type no event of the hub has, like `connector.run.fail`, is registered with a `warning:` line: nothing will arrive,
+  unless a hook of yours publishes it.
 - The signing secret goes in through **stdin, never as an argument**. It is stored encrypted and
   never returned by `list`/`describe`.
 - `test` fires a sample event (`org.created`) at the target and prints the receiver's status, never

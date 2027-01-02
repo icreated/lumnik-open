@@ -12,6 +12,7 @@ import io.lumnik.hub.connector.mapping.writer.HybridJsonbWriter;
 import io.lumnik.hub.search.ProjectionSinkGate;
 import io.lumnik.hub.search.projection.ProjectionTickPaused;
 import io.lumnik.hub.sql.TemporalText;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -104,6 +105,7 @@ class SearchProjectionMovedKeyIT {
             """.formatted(table), "num");
         String key = Jdbc.transaction(adminDs, "key", (Jdbc.TxFunction<String>) c -> {
             TemporalText.utcSession(c);   // as the projection reads it
+            TenantReads.name(c, TENANT);
             return Jdbc.queryOne(c, "key", "SELECT _canonical_key FROM connector.v_movedtime" + n, ps -> { },
                 rs -> rs.getString(1)).orElseThrow();
         });

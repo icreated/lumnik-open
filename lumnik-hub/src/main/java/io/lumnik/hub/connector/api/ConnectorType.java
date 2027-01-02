@@ -57,11 +57,20 @@ public interface ConnectorType {
   /**
    * Called once the stream has ended, after the last chunk is committed, its rows written and counted, and outside any
    * transaction, as it may take minutes (#2830). The final position is stored after it: a hub that dies here reads the
-   * source again. A {@link StreamEnd.Refused}, or a throw, fails the run and clears the position; a cancel of the run
+   * source again. A {@link StreamEnd.Refused}, or a throw, fails the run and clears the position ({@link #afterUnfinishedStream}); a cancel of the run
    * stores none. csv-file publishes or discards the run it staged (#1195, #2268, see {@code CsvFullRefresh}); jdbc-generic moves a table written before #1196 to one row per key.
    */
   default StreamEnd endOfStream(ConnectorContext ctx) {
     return new StreamEnd.Removed(0);
+  }
+
+  /**
+   * The position stored in place of the one that a refused or failed end of stream clears; empty, the default, clears it.
+   * csv-file says there that its one file waits to be read whole (#2892): with no position, a file gone since would read as
+   * "no file", and the next run would end Completed over the version the last one refused to replace.
+   */
+  default ConnectorCursor afterUnfinishedStream(ConnectorContext ctx) {
+    return ConnectorCursor.empty();
   }
 
   /**

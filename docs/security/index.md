@@ -28,6 +28,9 @@ Generated queries run as `lumnik_readonly`: `SELECT` only, one statement, `LIMIT
 </div>
 </div>
 
+!!! tip "You set lumnik up, and want to know who sees what?"
+    Begin with [Users, roles and scopes — start here](start-here.md).
+
 ## Before you expose the hub
 
 !!! danger "An endpoint that answers without a login"
@@ -214,7 +217,8 @@ lands once, also when several hub replicas run.
 | `entity_type` | `operation` | `changes` carries | Written by |
 |---|---|---|---|
 | `User` | `CREATE`, `UPDATE` | `login`, `email`, `locked`, `defaultScope`, `archivedAt`, `deletedAt`, after the write; `via: scim` for a SCIM write | the users API, `lm scope set`, JIT first login and SCIM |
-| `Secret` | `CREATE`, `UPDATE`, `DELETE` | `name`, `description`, `rotatedAt`; never the value | `lm secret set`, `lm secret rm` |
+| `Tenant` | `CREATE`, `UPDATE` | `code`, `name`, `archivedAt`, after the write | the tenants API: create, change, pause, reactivate |
+| `Secret` | `CREATE`, `UPDATE`, `DELETE` | `name`, `description`, `rotatedAt`; `scopes` and `previousScopes` when its scopes change; never the value | `lm secret set`, `lm secret scope`, `lm secret rm` |
 | `Connector` | `APPLY`, `DELETE` | `name`, `type`, `tags`, `via`; `manifest_sha256` when `via` = `manifest`. Never the configuration | see `via` below |
 | `Entity` | `APPLY`, `DELETE` | `scopes`; `manifest_sha256` on `APPLY` | `lm entity apply`, `lm entity delete` |
 | `Entity` | `READ` | nothing | `lm entity get`, the entity API |
@@ -228,7 +232,7 @@ lands once, also when several hub replicas run.
 | `SavedView` | `APPLY`, `DELETE` | `scope`; `manifest_sha256` on `APPLY` | `lm view apply`, `lm view rm` |
 | `WorkflowManifest` | `APPLY`, `UPDATE`, `DELETE` | `scope`; `table`, `column` and `manifest_sha256` on `APPLY`; `enabled` on `UPDATE` | `lm workflow apply`, `disable`, `enable`, `rm` |
 | `Process` | `APPLY`, `UPDATE`, `DELETE` | `scope`; `table` and `manifest_sha256` on `APPLY`; `enabled` on `UPDATE` | `lm process apply`, `disable`, `enable`, `rm` |
-| `AppRegistration` | `APPLY`, `DELETE` | `scope`, `manifest_sha256`, `demoted_default` (the app that lost the default flag) | `lm app apply`, `lm app rm` |
+| `AppRegistration` | `APPLY`, `DELETE` | `scope`, `manifest_sha256`, `demoted_default` (the app that lost the default flag) on `APPLY`; nothing on `DELETE` | `lm app apply`, `lm app rm` |
 | `Export` | `APPLY`, `DELETE` | `scope`, `manifest_sha256`; the entity on `APPLY` | `lm export apply`, `lm export rm` |
 | `Export` | `UPDATE` | `scope`, `suspended`, `reason` | an entity or metric apply that suspends the export |
 | `Export` | `EGRESS` | entity, rows, bytes, SHA-256 of the file, destination kind and location | each delivered export run |
@@ -288,7 +292,7 @@ $ shasum -a 256 erp-customers.yaml
 ### Not recorded
 
 - Anything not in the table above, e.g. webhook targets, notification rules, SCIM tokens,
-  tenants, orgs, hook toggles.
+  orgs, hook toggles.
 - **Who opened a view or a record**, with `lm view` or in the app. Only `lm entity get` and a direct
   search are recorded.
 - Who read the inbox, a metric's figures or the conflicts.
@@ -316,7 +320,7 @@ them. [Reading the logs](../recipes/logs.md)
 |---|---|
 | role | `Access denied: required=[…], actual=[…], method=…` |
 | scope | `Access denied: scope not granted, granted=[…]` |
-| SCIM | `SCIM auth refused: GET /scim/v2/… reason=missing` or `reason=unknown-or-revoked` |
+| SCIM | `SCIM auth refused: GET /scim/v2/… reason=missing`, `reason=unknown-or-revoked` or `reason=tenant-deactivated` |
 | platform API | `Platform API refused: GET /api/platform/secrets status=403 user=12 actual=[lm_user] required=lm_integrator`; `status=401 user=-` for a call without a token |
 | tenant | `Access denied: tenant not granted, tenant=2, asked=1`: the caller's tenant, then the one in the address |
 | what every tenant shares | `Access denied: deployment-wide, required=[lm_superadmin], actual=[…], method=…` |

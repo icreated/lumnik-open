@@ -89,6 +89,15 @@ public class ConnectorRunRepository implements PanacheRepositoryBase<ConnectorRu
     return find("id = ?1 and tenantId = ?2", id, tenantId).firstResult();
   }
   /**
+   * #2897: {@code run} published its file whole: what the older runs of its endpoint emptied is no longer in the table, so
+   * none of them owes it. Their {@code cell_errors} stay as counted.
+   */
+  public void forgetLossesReplacedBy(ConnectorRun run) {
+    update("contentCells = null where tenantId = ?1 and endpointId = ?2 and startedAt < ?3 and contentCells = ?4 "
+        + "and lossAcceptedAt is null", run.getTenantId(), run.getEndpointId(), run.getStartedAt(), ConnectorRun.CELLS_LOST);
+  }
+
+  /**
    * #2470: writes that person {@code by} accepted, at {@code now}, that the values these runs emptied are missing — the
    * runs that still owe them: ended, lost, not accepted yet, and no run of their stream read it whole since. A run still
    * going is never accepted: its next chunk would write its row back whole, and could empty more cells than were

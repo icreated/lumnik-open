@@ -11,6 +11,7 @@ import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
 import io.lumnik.hub.connector.runtime.ConnectorRunDispatcher;
+import io.lumnik.hub.connector.runtime.RunCancelRequests;
 import io.lumnik.hub.process.RunEvaluation;
 import io.lumnik.hub.tenant.RequireUser;
 import io.lumnik.hub.tenant.TenantContextFilter;
@@ -43,6 +44,7 @@ public class RunAdminResource {
   @Inject ConnectorEndpointRepository endpoints;
   @Inject ConnectorEngine engine;
   @Inject ConnectorRunDispatcher dispatcher;
+  @Inject RunCancelRequests requests;
   @Inject RunEvaluation evaluation;
   @Inject CoverageStepBack stepBack;
 
@@ -163,7 +165,7 @@ public class RunAdminResource {
     // engine.cancel() mutates in-JVM state (liveRuns) that a transaction rollback cannot undo —
     // safe here because nothing above this point has dirtied the entity, so there is nothing to
     // roll back if the request fails after this line.
-    if (!engine.cancel(id)) {
+    if (!engine.cancel(id) && !requests.ask(id, r.getTenantId(), r.getEndpointId())) {
       // A lost race, not necessarily an orphan: the run may have ended naturally between the
       // Running read above and this call, in which case liveRuns no longer holds it for a reason
       // unrelated to "nothing is watching this run". Re-read past the L1 cache — this row is
@@ -176,7 +178,7 @@ public class RunAdminResource {
       if (after != null && !ConnectorRunStatus.isRunning(after.getStatus())) {
         return ApiErrors.conflict("run " + id + " already ended (" + after.getStatus() + ")");
       }
-      return ApiErrors.conflict("run " + id + " is not in flight on this hub");
+      return ApiErrors.conflict("no hub is running run " + id + ": it is marked Failed within a minute");
     }
 
     return Response.status(202).type(MediaType.APPLICATION_JSON)

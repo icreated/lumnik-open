@@ -237,6 +237,8 @@ public class WorkflowApplyResource {
                 ApplyScopeBoundary.refuseUnlessApplied(upserted.outcome());
                 List<String> said = new ArrayList<>(entryEpochs.reconcile(c, tenant, g));
                 upserted.cleared().ifPresent(said::add);
+                if (!WorkflowManifestStore.held(c, tenant, m.name()).orElseThrow().enabled())
+                    said.addFirst(ApplyDoorSupport.stillDisabled("workflow", m.name()));
                 if (!TableScope.carried(c, tenant, g.scope(), g.table())) said.add(TableScope.left(g.scope(), g.table()));
                 return new Applied(said, upserted.guard());
             });

@@ -22,6 +22,7 @@ import io.lumnik.hub.metric.MetricViewCompiler;
 import io.lumnik.hub.testsupport.EntityFormulaFixture;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -231,6 +232,7 @@ class EntityFormulaDecisionIT {
         ProcessConsumer.Rule rule = ProcessConsumer.Rule.of(new ProcessManifestStore.StoredProcess("efd-plafond", "ventes",
             "connector.v_efcommercial", List.of(when), TYPE, "{matricule}", null, "matricule", true, null, 1));
         return Jdbc.transaction(adminDs, "EntityFormulaDecisionIT.evidence", c -> {
+            TenantReads.name(c, T);
             Map<String, Object> row = Jdbc.queryOne(c, "EntityFormulaDecisionIT.row", "SELECT * FROM "
                 + "connector.v_efcommercial WHERE matricule = 'M-1'", ps -> {}, SourceRows::toMap).orElseThrow();
             return MetricJoinEvidence.of(c, T, rule, rule.columnsRead(), row, new DecideBatch(new HeldScopes()));

@@ -1,5 +1,6 @@
 package io.lumnik.hub.connector.mapping.writer;
 
+import io.lumnik.hub.sql.TenantRlsScope;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -82,7 +83,7 @@ final class RlsDdl {
                "    WHERE polname = 'tenant_isolation' AND polrelid = " + quoteLiteral(t) + "::regclass" +
                "  ) THEN " +
                "    CREATE POLICY tenant_isolation ON " + t +
-               "      USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint); " +
+               "      USING (" + TenantRlsScope.OWN_ROWS + "); " +
                "  END IF; " +
                "END " + TAG;
     }

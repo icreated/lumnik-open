@@ -12,6 +12,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.lumnik.hub.process.MetricWatchFixture.METRIC;
 import static io.lumnik.hub.process.MetricWatchFixture.PROCESS;
 import static io.lumnik.hub.process.MetricWatchFixture.process;
@@ -69,6 +71,18 @@ class ProcessOnMetricApplyIT {
         assertThat(f.decisions(1, PROCESS)).as("A was already inside: the baseline").isEmpty();
         assertThat(f.watch(1, PROCESS).state()).isEqualTo(Watch.State.OBSERVING);
         assertThat(watches("w.recheck_due_at IS NOT NULL")).as("the door's recheck ran after its commit").isZero();
+    }
+
+    /** #2889: as a Process on rows. */
+    @Test
+    void applying_a_disabled_process_says_that_it_is_still_disabled() {
+        f.publish(1, "A=8");
+        post(process(PROCESS, "stock < 15")).statusCode(200).body("warnings", nullValue());
+        enabled(false);
+        post(process(PROCESS, "stock < 15")).statusCode(200).body("warnings",
+            equalTo(List.of("still disabled, as it was before this apply: lm process enable " + PROCESS + " turns it on")));
+        enabled(true);
+        post(process(PROCESS, "stock < 15")).statusCode(200).body("warnings", nullValue());
     }
 
     @Test

@@ -3,6 +3,10 @@
 > Four `lm_*` realm roles open surfaces; `scope:<tag>` roles narrow which data those
 > surfaces show. Matching is flat, no hierarchy: every role a user needs is granted explicitly.
 
+!!! tip "New to roles and scopes?"
+    Begin with [Users, roles and scopes — start here](start-here.md): one example, from the file to the refusal.
+    This page is the reference.
+
 ```mermaid
 flowchart LR
   u["lm_user"] --> s1["business reads —<br/>entities · views · chat"]
@@ -36,15 +40,16 @@ flowchart LR
 | `lm metric apply` and `delete`, `lm vital apply` and `rm`, `lm units apply` and `rm`, `lm period close`, `lm status` | `lm_integrator` |
 | `lm view apply`, `lm app apply`, `lm workflow …`, `lm search …` (but `query`), `lm export …`, `lm hook scripts`, `lm secret list` | `lm_integrator` |
 | `lm scopes`, `lm scope`, `lm scope set`, `lm rag search` | `lm_integrator` |
+| `lm source rest …`, `lm entity export`, `lm view rm`, `lm app rm`, `lm data tables`, `lm validate`, `lm describe`, `lm module list`, `lm migration status` | `lm_integrator` |
 | `lm entity apply`, `lm entity delete`, `lm entity resolve`, `lm entity assert-same`, `lm entity assert-distinct` | `lm_admin` |
 | `lm process …` (every subcommand, list included) | `lm_admin` |
 | `lm secret set`, `lm secret scope`, `lm secret rm` | `lm_integrator` **and** `lm_admin` |
-| `lm source jdbc …`, `lm source schema`, `lm source rediscover`, `lm rag status`, `lm hook list`, `lm hook get` | `lm_integrator` **and** `lm_admin` |
+| `lm source jdbc …`, `lm source schema`, `lm source rediscover`, `lm rag status`, `lm rag reindex`, `lm hook list`, `lm hook get` | `lm_integrator` **and** `lm_admin` |
 | `lm observations …` | `lm_integrator` **and** `lm_admin` |
 | `lm integration …`, `lm outputs …`, `lm notify deliveries`, `lm notify replay` | `lm_integrator` **and** `lm_admin` |
 | `lm notify add`, `list`, `rm`, user and SCIM token administration | `lm_admin` |
 | `lm metric list` and `get`, `lm vital list` and `get`, `lm units get`, `lm period list` and `get` | `lm_user` |
-| `lm entity get`, `lm view …` (read), `lm inbox`, `lm ask`, `lm chat`, `lm search query`, the PWA | `lm_user` |
+| `lm entity get`, `list`, `ambiguous` and `history`, `lm conflicts list`, `lm view …` (read, `generate`), `lm app list` and `get`, `lm inbox`, `lm ask`, `lm chat`, `lm search query`, the PWA | `lm_user` |
 
 The bundled `integrator` account holds the three roles, so every line works with it. Check this
 table when the client's own IdP grants the roles.
@@ -108,7 +113,7 @@ Confirm:
 
 ## Audit logging
 
-Every refusal leaves one `WARN` line naming roles and grants, never a row or a token. No
+Every refusal of a role or a scope leaves one `WARN` line naming roles and grants, never a row or a token. No
 refusal is written to the audit table. [Refusals](index.md#refusals)
 
 ## A scope-bound integrator

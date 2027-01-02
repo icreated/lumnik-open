@@ -239,6 +239,8 @@ Otherwise the sentence is withheld, never the rows:
 `lm ask` prints those rows in a table under that sentence, then the SQL. For a script, `lm ask -o json` marks the
 result `"abstained": true` ([see both](../cli/lm-reference.md#the-rows-under-the-answer)).
 
+- **Not checked:** a figure stuck to a letter, a hyphen, a slash or a colon (`9999kg`, `9999-10000`, `9999:`), and a number in words
+  (*« une centaine »*). Read the rows.
 - It catches a figure the model took from an ingested text that reads like an instruction.
 - A figure the question wrote but the query did not use is not backed: *"50 cancelled orders?"*
   answered *"yes, 50"* over a count of 26 is withheld.
@@ -325,6 +327,7 @@ A count that looks too high on a named value: check the SQL for `=` (a name) or 
 | *« Combien de clients ne sont pas à Lyon ? »* | `"ville" IS DISTINCT FROM 'Lyon'` |
 | *« Les commandes dont la note ne contient pas pompe »* | `("note" NOT ILIKE '%pompe%' OR "note" IS NULL)` |
 | *« Combien de commandes ne sont pas livrées ? »* | `"statut" IS DISTINCT FROM 'LIVREE'`: every other status, and none |
+| *« Quels clients n'ont aucune commande ? »* | `"code" NOT IN (SELECT "client" FROM … WHERE "client" IS NOT NULL)`: an order with no customer hides nobody |
 | *« Les clients dont la ville est renseignée et n'est pas Lyon »*, *« … d'une autre ville que Lyon »* | the empty cities stay out |
 
 - **The words:** *ne … pas*, *ne … plus*, *non*, *sauf*, *hors*; *not*, *n't*, *except*, *excluding*.

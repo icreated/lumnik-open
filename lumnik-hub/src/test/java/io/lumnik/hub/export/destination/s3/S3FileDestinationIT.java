@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.Container;
@@ -350,6 +351,45 @@ class S3FileDestinationIT {
         assertThat(get(BUCKET, "lost-free.csv")).isEqualTo("x".getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * #2898: the store published the file, its answer was lost, and the client tried again by itself: the second try meets
+     * the first one's object. It is this run's, so it is delivered; before, the run failed on a {@code collision}.
+     */
+    @ParameterizedTest
+    @CsvSource({"10, PUT, lost-answer", "10485770, POST, uploadId="})
+    void anAnswerLostOnceTheFileIsThereIsADelivery(int size, String method, String mark) throws Exception {
+        String key = "lost-answer-" + size + ".bin";
+        byte[] content = randomBytes(size, 21);
+        try (var relay = new LostAnswerRelay(minio.getMappedPort(9000), method, mark)) {
+            Map<String, Object> cfg = new HashMap<>(cfg(key));
+            cfg.put("endpoint", relay.endpoint());
+            try (var destination = factory().build(cfg)) {
+                destination.open().write(content);
+                PublishedArtifact receipt = destination.commit();
+
+                assertThat(relay.lost).as("the answer was lost").hasValue(1);
+                assertThat(receipt.location()).isEqualTo("s3://" + BUCKET + "/" + key);
+                assertThat(receipt.etag()).isEqualTo(admin.headObject(b -> b.bucket(BUCKET).key(key)).eTag());
+            }
+        }
+        assertThat(get(BUCKET, key)).isEqualTo(content);
+        assertNoPendingUploads(key);
+    }
+
+    /** The same bytes, put there by somebody else meanwhile: not this run's file, whatever it holds. */
+    @Test
+    void theSameBytesFromAnotherRunAreStillACollision() throws Exception {
+        byte[] content = randomBytes(10, 22);
+        try (var ours = factory().build(cfg("twins.bin")); var theirs = factory().build(cfg("twins.bin"))) {
+            ours.open().write(content);
+            theirs.open().write(content);
+            theirs.commit();
+
+            assertThatThrownBy(ours::commit).isInstanceOf(FileDestinationCollisionException.class)
+                .hasMessageContaining("refusing to overwrite").hasMessageNotContaining("may be this run's own");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {10, PART * 2 + 10})
     void a_collision_racing_past_the_precheck_is_refused_at_commit(int size) throws Exception {
@@ -473,6 +513,12 @@ class S3FileDestinationIT {
             destination.commit();
 
             assertThat(destination.existing(1, AuditRecorder.sha256("w"))).as("it may not read it back").isEmpty();
+        }
+        // #2898: a key it may not read back, so nobody can say whose the object there is
+        try (var again = factory("writer", "writer-secret").build(cfg("write-only.csv"))) {
+            again.open().write("w".getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(again::commit).isInstanceOf(FileDestinationCollisionException.class)
+                .hasMessageContaining("it may be this run's own file");
         }
         assertThat(get(BUCKET, "write-only.csv")).isEqualTo("w".getBytes(StandardCharsets.UTF_8));
     }

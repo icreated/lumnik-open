@@ -56,6 +56,9 @@ class DenialAskIT {
         Combien de commandes dont la note ne contient pas pompe ?     | 5 | SELECT COUNT(*) AS n FROM connector.t_denial_commande WHERE "note" NOT ILIKE '%pompe%'
         Combien de commandes ne sont pas livrées ?                    | 5 | SELECT COUNT(*) AS n FROM connector.t_denial_commande WHERE "statut" = 'EN_COURS'
         Combien de commandes citent un client qui n'existe pas ?      | 1 | SELECT COUNT(*) AS n FROM connector.t_denial_commande r WHERE NOT EXISTS (SELECT 1 FROM connector.t_denial_client x WHERE x."code" = r."client")
+        Combien de clients n'ont aucune commande ?                    | 2 | SELECT COUNT(*) AS n FROM connector.t_denial_client WHERE "code" NOT IN (SELECT "client" FROM connector.t_denial_commande)
+        Combien de clients n'ont aucune commande et ne sont pas à Nice ? | 1 | SELECT COUNT(*) AS n FROM connector.t_denial_client WHERE "code" NOT IN (SELECT "client" FROM connector.t_denial_commande) AND "ville" IS DISTINCT FROM 'Nice'
+        Combien de clients n'ont aucune commande livrée ou notée vis ? | 3 | SELECT COUNT(*) AS n FROM connector.t_denial_client WHERE "code" NOT IN (SELECT "client" FROM connector.t_denial_commande WHERE "statut" = 'LIVREE' OR "note" = 'vis')
         """)
     void theCountIsTheOneTheQuestionAsks(String question, long expected, String sql) {
         for (String written : List.of(sql, sql + ";", "```sql\n" + sql + "\n```")) {   // the 7B often fences its SQL

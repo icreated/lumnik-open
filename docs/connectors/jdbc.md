@@ -819,7 +819,7 @@ Error: API error 400: table demo.nope not found among the base tables of that sc
 
 - a table it cannot find in that schema, and a **view**;
 - a table without a primary key;
-- a table whose name is not a plain identifier.
+- a table whose name is not a plain identifier, or is longer than 61 characters.
 
 A table whose connector already exists is skipped, not re-created:
 
@@ -889,6 +889,7 @@ Error: validation failed: 1 error(s)
 | `indexes` entries are `{ columns: [...], unique?: bool }` | ERROR | `spec.source.tables[i].indexes[j]` |
 | No duplicate table names | ERROR | `spec.source.tables[i].name` |
 | `target` is a plain identifier | ERROR | `spec.source.tables[i].target` |
+| The hub table's name is at most 61 characters after `t_`: a longer `name` needs a `target` | ERROR | `spec.source.tables[i].name` or `.target` |
 | No two tables of the connector land in one hub table | ERROR | `spec.source.tables[i].name` |
 | `rename` targets are plain identifiers | ERROR | `spec.source.tables[i].rename` |
 | `rename` targets none of the seven reserved names | ERROR | `spec.source.tables[i].rename` |

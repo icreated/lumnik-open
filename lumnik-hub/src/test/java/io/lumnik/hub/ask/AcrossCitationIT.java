@@ -25,7 +25,6 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -44,12 +43,8 @@ import org.mockito.Mockito;
  * count, whatever it equals. The demo's twelve orders, by product code: 11 codes, 12928.24 EUR;
  * A holds P-1008, P-1006, P-1002 and P-1000. The model is a mock: the SQL is seeded, and the agent runs it as an ask
  * does.
- *
- * <p>Under {@link ReadonlyTransactionsProfile}, as {@link MetricCitationIT}: production enlists the Ask's connection in
- * the read's transaction, which is what the probe is claimed to run in; %test does not.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class AcrossCitationIT {
 
     private static final long TENANT = 1L;

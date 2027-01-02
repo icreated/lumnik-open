@@ -385,6 +385,12 @@ public class CsvFileConnectorType implements ConnectorType {
     return RunStart.none();
   }
 
+  /** The file a refused full refresh read waits to be read whole (#2892): gone before then, the next run says so. */
+  @Override
+  public ConnectorCursor afterUnfinishedStream(ConnectorContext ctx) {
+    return CsvFullRefresh.isFullRefresh(ctx.config()) ? CsvFullRefresh.REFUSED : ConnectorCursor.empty();
+  }
+
   /**
    * The full refresh (#1195, #2270): a run that read the whole of one file (local, or an sftp file declared a
    * snapshot) removes the rows the file no longer holds — see {@link CsvFullRefresh} for when, and for the two guards.
@@ -716,10 +722,11 @@ public class CsvFileConnectorType implements ConnectorType {
       scope = ctx.scope();
       run = String.valueOf(ctx.runId());
       resolveFiles(ctx);
-      CsvCursor stored = cursor.isEmpty() ? null : decodeCursor(cursor);
+      boolean refused = CsvFullRefresh.refused(cursor);
+      CsvCursor stored = cursor.isEmpty() || refused ? null : decodeCursor(cursor);
       if (resolvedFiles.isEmpty()) {
-        if (holdsTheSourceState && stored != null && stored.rowsProcessed() > 0 && !stored.fullyRead()) {
-          throw CsvFullRefresh.goneHalfRead(root.named(Path.of(pathPattern)));
+        if (holdsTheSourceState && (refused || stored != null && stored.rowsProcessed() > 0 && !stored.fullyRead())) {
+          throw CsvFullRefresh.goneUnpublished(root.named(Path.of(pathPattern)));
         }
         return new ReadResult.EndOfStream<>(List.of());
       }

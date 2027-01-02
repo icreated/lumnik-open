@@ -9,6 +9,7 @@ import io.lumnik.hub.metric.MetricRefreshStore.Due;
 import io.lumnik.hub.metric.MetricViewCompiler.MetricApplyResult;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.testsupport.EntitySourceTableFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.quarkus.agroal.DataSource;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -159,6 +160,7 @@ abstract class MetricOverTimeITSupport {
     /** {@link #readAt(String, String)} at {@code coverage}. */
     List<String> readAt(String coverage, String columns, String article) {
         return Jdbc.transaction(adminDs, "MetricOverTimeITSupport.readAt", (Jdbc.TxFunction<List<String>>) c -> {
+            TenantReads.name(c, TENANT);
             Jdbc.queryOne(c, "set", "SELECT set_config(?, ?, true)", ps -> {
                 ps.setString(1, OverTimeSql.SETTING);
                 ps.setString(2, coverage);
@@ -312,7 +314,7 @@ abstract class MetricOverTimeITSupport {
     }
 
     static List<List<String>> admin(AgroalDataSource adminDs, String query) {
-        return Jdbc.query(adminDs, "MetricOverTimeITSupport.admin", query, ps -> {}, MetricOverTimeITSupport::row);
+        return TenantReads.query(adminDs, TENANT, "MetricOverTimeITSupport.admin", query, ps -> {}, MetricOverTimeITSupport::row);
     }
 
     static List<String> row(ResultSet rs) throws Exception {

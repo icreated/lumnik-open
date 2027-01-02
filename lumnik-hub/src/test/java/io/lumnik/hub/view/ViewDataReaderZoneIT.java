@@ -1,12 +1,10 @@
 package io.lumnik.hub.view;
 
 import io.agroal.api.AgroalDataSource;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.process.ProcessRuleEvaluator;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,11 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * #1304: on a hub whose session zone is not UTC, a {@link ViewDataReader} filter and a process pick
  * the same rows. The session zone is set with {@code SET LOCAL} on the test's transaction:
- * production enlists the readonly connection, so the reader's handle is the same session
- * ({@link ReadonlyTransactionsProfile}).
+ * the readonly connection follows the transaction, so the reader's handle is the same session.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class ViewDataReaderZoneIT {
 
     @Inject ViewDataReader reader;

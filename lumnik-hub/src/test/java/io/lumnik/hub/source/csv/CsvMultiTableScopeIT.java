@@ -51,9 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the conditions under which its answer can be right at all.
  *
  * <p><b>What the third probe does NOT prove.</b> Under {@code %test} the readonly datasource
- * connects as {@code lumnik_app} and does not enlist in JTA — deliberately, and pinned by
- * {@code ReadonlyDatasourceEnlistmentContractTest}, whose javadoc states the consequence
- * plainly: the test profile cannot reproduce the production posture. So neither the
+ * connects as {@code lumnik_app}, which row-level security does not bind. So neither the
  * {@code lumnik_readonly} grants nor RLS are exercised here, and the {@code TenantRlsScope}
  * call below is production-shaped rather than load-bearing. That gap is real and older than
  * this test — nothing in the suite proves {@code lumnik_readonly} can read {@code ext.*},

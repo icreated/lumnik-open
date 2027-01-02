@@ -337,6 +337,8 @@ transport:
 ```
 
 - `billing/` + `.csv` reads `billing/2026-09-01.csv` and ignores `billing/2026-09-01.csv.tmp`.
+- **Archiving in the same bucket needs a `prefix`.** Without one, the connector reads the whole bucket, its archive
+  included: [the manifest is refused](#the-archive-lies-where-the-connector-reads).
 - Same rule as SFTP: an object is read when new or rewritten, oldest first; zero-byte objects are skipped.
 - `access_key_env` / `secret_key_env` are secret **names** (`lm secret set AWS_ACCESS_KEY_ID`),
   each carrying the connector's scopes (`lm secret scope AWS_ACCESS_KEY_ID demo`).
@@ -687,8 +689,8 @@ ID        CONNECTOR  ENDPOINT  STATUS     IN  OUT  SKIPPED  DEAD-LETTERS  STARTE
 The removed count sits outside `IN = OUT + SKIPPED`: the run never read those rows.
 
 **The table changes in one go,** when the file has been read to its end. If the run is refused, or stops half-way, nothing
-changes: no row, no event. The next run reads the file again from its first row. If the file is gone by then, that run fails
-and says so, until the file is back.
+changes: no row, no event. The next run reads the file again from its first row. If a refused or half-read file is gone by
+then, that run fails and says so, until the file is back.
 
 **Four guards: the run fails and nothing is published.** The next run reads the whole file again,
 and judges it against the table the last accepted run left.
@@ -845,6 +847,24 @@ A removed row also leaves the entities fused from it, `lm ask`, and any Search i
   16:35:44 UTC on 22 October 2026 is archived as `livraisons.20261022T163544Z.csv`. An export that
   drops the same name every night keeps one archive per night; none replaces another. A source with
   sub-second times keeps them: on s3, `livraisons.20261022T163544.047Z.csv`.
+- <a id="the-archive-lies-where-the-connector-reads"></a>**Archive away from what the connector reads.** An archive it
+  would read again is refused:
+
+    ```
+    $ lm validate -f s3-orders.yaml
+    ✗ s3-orders.yaml — 1 error(s), 0 warning(s)
+
+      ERROR    spec.transport.archive_prefix
+              the archive lies where the connector reads: each archived file would be read and archived again, under a longer name each time
+              → Read one folder and archive beside it: prefix: exports/ with archive_prefix: archive/
+              → Or archive into another bucket: archive_bucket: <name>
+
+    Fix errors above before running 'lm apply -f s3-orders.yaml'.
+    Error: validation failed: 1 error(s)
+    ```
+
+    On SFTP, a folder below the one you read is fine: `/export/archive/` is not read by `/export/*.csv`.
+
 - **Only the version that was read is archived.** Have the producer write under a name the glob
   does not match, then rename it in.
 - **A file that cannot be archived is said on the run** — an archive folder the user cannot write,
@@ -963,6 +983,7 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `lm validate`: `it names the hub table connector.t_…, which has 70 bytes, and PostgreSQL keeps 63 of a name` | the table is named after the connector, and the name is too long | give the connector a name of 61 characters at most |
 | `SFTP host key refused for host:22 — the server presented SHA256:…` | `host_key_fingerprint` absent or wrong, with `strict_host_key: true` (the default) | confirm the presented fingerprint out of band (`ssh-keyscan -p 22 HOST \| ssh-keygen -lf -`), paste it into `host_key_fingerprint` |
 | `SFTP connect failed: the server refused the credentials` | wrong password or key | `lm secret list`, then `lm secret set <NAME>` (a private key is many lines — pipe it with `<NAME> -`) |
 | `SFTP list failed for /erp-export: permission denied` (or `no such file or folder`; `SFTP open failed for …` for one file) | the user cannot read the folder of `path`, or a file in it, or it is not there | check the folder, the file and their rights on the server |
@@ -981,6 +1002,7 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 | dead letters `Record has 2 values but 12 columns are declared`, one per line of a `key;value` block | an export that opens with a block before its table | `has_header: false`, `columns`, and `parser.short_rows: skip-leading` — see [Parser](#parser) |
 | `required field missing (required when has_header is false and lines is off)` | a headerless parser without names | `parser.columns: [a, b, …]` in file order |
 | `after_process: archive is not executed on local connector runs` | a relocation on a local transport | `after_process: none`, or an sftp/s3 transport |
+| `the archive lies where the connector reads` | the archived files land under the S3 `prefix`, or in the SFTP folder, the connector reads | another `archive_prefix`, `archive_bucket` or `archive_path` — see [above](#the-archive-lies-where-the-connector-reads) |
 | `… is not read by connector runs` | `file_filter`, `pre_process`, `post_process` or `max_file_size` in a connector manifest | drop the key |
 | run `Failed`: `connector.t_… is already written by connector '…'` | another connector of the tenant already writes the table named after this one | apply it under another `metadata.name`, then `lm connector delete` the refused one — see [JDBC](jdbc.md#two-connectors-reading-a-table-of-the-same-name) |
 | run `Failed`: `the row that starts at line N is longer than 16 million characters` | a quote opened there and never closed, or a value that long | correct the file, `lm endpoint reset-cursor <connector>/<endpoint>`, run again. The file was neither archived nor deleted |
@@ -993,7 +1015,7 @@ add `endpoint:` — see `40-s3-prefix.yaml` in `docs/connectors/csv/`.
 | run `Failed`: `N of M rows would be removed: the file holds …` | the one local file lost more rows than `refresh.max_removed` allows | check the file; for a real purge raise `refresh.max_removed` (or `off`), re-apply, run again — see [full refresh](#one-file-is-the-table-full-refresh) |
 | run `Failed`: `the file is empty: a full refresh never empties a table` | the one local file holds a header and no row | fix the export; to empty the table, `lm connector delete` |
 | run `Failed`: `N row(s) of the file went to the dead letters this run` | a line of the one local file could not be read | `lm dlq list --run <id>`, fix the export, run again |
-| run `Failed`: `… is gone, and the last run stopped before its end` | the last run stopped in the middle of the file, and the file has been moved or deleted since | put it back and run again; if it will not come back, `lm endpoint reset-cursor <connector>/<endpoint>` |
+| run `Failed`: `… is gone, and the last run did not publish it` | the last run refused the file, or stopped in the middle of it, and the file has been moved or deleted since | put it back and run again; if it will not come back, `lm endpoint reset-cursor <connector>/<endpoint>` |
 | run `Failed`: `the file changed while this run was reading it` | the producer rewrote the file mid-run | run again; have the producer write elsewhere and rename the file in |
 | rows gone from a local table after a run | the file no longer holds them | `lm run get <id>` says `N row(s) removed`; to keep history, ingest a folder (`*.csv`) |
 | a source column shares a reserved column name | one of the [reserved columns](#target-table) | rename it with `map-columns` |

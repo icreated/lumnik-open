@@ -62,6 +62,7 @@ class PausedTenantInventoryTest {
         entry("metric/MetricMaterializeRunHook", KEEPS),
         entry("export/run/ExportEntryConsumer", KEEPS),
         entry("export/run/ExportMetricConsumer", KEEPS),
+        entry("connector/runtime/RunCancelRequests", "a cancel somebody asked: it ends a run, and starts none"),
         entry("audit/AuditDispatcher", "moves audit lines already written, a pause's own included"),
         entry("audit/AuditRetentionPurger", "the audit log ages by its own retention, a promise of its own"),
         entry("event/EventHorizonWatch", HOUSEKEEPING),

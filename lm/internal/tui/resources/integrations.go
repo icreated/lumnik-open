@@ -205,7 +205,11 @@ func (p *Integrations) create() {
 					say(p.onError, fmt.Sprintf("register %s: %s", name, output.ScrubURL(err.Error(), target)))
 					return
 				}
-				say(p.toast, fmt.Sprintf("✓ registered: %s (id %d) — forwards subscribed events from now on", created.Name, created.ID))
+				if len(created.Warnings) > 0 { // it stays on the footer, where a toast goes
+					say(p.onError, fmt.Sprintf("%s registered, but %s", created.Name, strings.Join(created.Warnings, " · ")))
+				} else {
+					say(p.toast, fmt.Sprintf("✓ registered: %s (id %d) — forwards subscribed events from now on", created.Name, created.ID))
+				}
 				p.Refresh()
 			}
 		})

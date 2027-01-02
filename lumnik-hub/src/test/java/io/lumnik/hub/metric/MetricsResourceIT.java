@@ -46,6 +46,7 @@ import static io.lumnik.hub.sql.SqlIdentifiers.quoteIdent;
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
@@ -325,6 +326,16 @@ class MetricsResourceIT {
   }
 
   // ── list ──────────────────────────────────────────────────────────────────────────────────────
+
+  /** #2897: the figure overflows, the door says so instead of a mute 500. */
+  @Test
+  void getOfAFigureTooLargeToComputeSaysSo() {
+    rows(1, "('O1', 'open', 1e90000, 'retail')");
+    apply(integrator("desk"), metric("door2897_big", "desk").replace("sum: amount", "sum: \"amount * amount\"")).then().statusCode(200);
+
+    user("desk").get("/api/metrics/door2897_big").then().statusCode(422)
+        .body("error", allOf(containsString("too large"), containsString("22003"), not(containsString("90000"))));
+  }
 
   @Test
   void listShowsOnlyHeldScopes() {
@@ -973,7 +984,7 @@ class MetricsResourceIT {
     built("door2150_mref");
     Instant computed = computedAt("door2150_mref");
     request("door2150_mref");
-    refreshes.ended(1L, "door2150_mref", due("door2150_mref").requestSeq(), MaterializeOutcome.ERROR,
+    refreshes.ended(1L, "door2150_mref", due("door2150_mref").requestSeq(), 1, MaterializeOutcome.ERROR,
         "MetricMaterializer.build: statement timeout");
 
     user("desk").get("/api/metrics/door2150_mref").then().statusCode(200)

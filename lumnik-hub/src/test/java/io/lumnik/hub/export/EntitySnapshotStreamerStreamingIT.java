@@ -29,12 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Runs under {@link RlsEnforcedProfile} (not plain {@code @QuarkusTest}): under plain
- * {@code %test}, {@code application.properties} pins
- * {@code quarkus.datasource."readonly".jdbc.transactions=DISABLED}, so the readonly connection
- * runs autoCommit and pgjdbc silently ignores {@code Statement.setFetchSize(...)} on it — the
- * bounded-memory claim below would be untestable. {@code RlsEnforcedProfile} re-enables JTA
- * enlistment for this datasource, so {@code setFetchSize} is genuinely honored.
+ * The readonly connection follows the JTA transaction: pgjdbc ignores {@code Statement.setFetchSize(...)}
+ * on an autoCommit one, and the bounded-memory claim below rests on it. Read as the real
+ * {@code lumnik_readonly}, under {@link RlsEnforcedProfile}.
  */
 @QuarkusTest
 @TestProfile(RlsEnforcedProfile.class)

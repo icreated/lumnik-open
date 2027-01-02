@@ -13,7 +13,9 @@ import io.lumnik.hub.testsupport.LockWaits;
 import io.lumnik.hub.testsupport.MetricBuilds;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.RowWatchFixture;
+import io.lumnik.hub.testsupport.TenantReads;
 import io.lumnik.hub.testsupport.TestThreads;
+import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -31,7 +34,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.lumnik.hub.testsupport.EventItSupport.execSql;
+import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * #2789: an Entity stored before a key of spaces stopped being one gives the new rows after the upgrade, with no new
@@ -132,7 +137,7 @@ class StoredViewUpgradeIT {
   /** The mark beside the Entity may be wrong, when a hub from before rebuilt the view since: the counter reads the view. */
   @Test
   void theCounterReadsTheViewAndNotTheMarkBesideIt() {
-    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 2 WHERE name = 'bk_line'");
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 3 WHERE name = 'bk_line'");
     MetricBuilds.publish(adminDs, refreshes, materializer, WITH_BLANKS, "bk_m");
 
     assertThat(served("bk_m", WITH_BLANKS)).isNotEqualTo("5");
@@ -174,7 +179,7 @@ class StoredViewUpgradeIT {
     execSql(adminDs, "UPDATE connector.t_bk_lines SET label = CASE tenant_id WHEN 1 THEN 'x' ELSE ' ' END");
     entity("bk_over", "v_bk_line", "no: line, label: no, amount: amount");
     asCompiledBefore("bk_over");
-    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 2 WHERE name = 'bk_line'");   // done already
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 3 WHERE name = 'bk_line'");   // done already
     for (long tenant : List.of(WITH_BLANKS, WITHOUT)) MetricBuilds.publish(adminDs, refreshes, materializer, tenant, "bk_m_over");
     resolved("bk_res");
     metric("bk_m_res", "bk_res");
@@ -320,7 +325,7 @@ class StoredViewUpgradeIT {
   void anEntityAnEarlierHubAppliedSinceIsCompiledAgain() {
     assertThat(upgraded()).containsExactly("bk_line");
     asCompiledBefore("bk_line");
-    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 2, view_form_at = updated_at, updated_at = now() "
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 3, view_form_at = updated_at, updated_at = now() "
         + "WHERE name = 'bk_line'");
 
     assertThat(upgraded()).containsExactly("bk_line");
@@ -341,12 +346,93 @@ class StoredViewUpgradeIT {
     assertThat(owed("bk_m", WITHOUT)).isTrue();
   }
 
+  /**
+   * #2890: a view of the last hub did not say its tenant. It is compiled again and nobody is told, blank keys or not: the rows
+   * a reader of the hub sees are the same, and a metric applied again unchanged is the same definition. Its published view
+   * says its tenant too.
+   */
+  @Test
+  void aViewThatDidNotSayItsTenantIsCompiledAgainAndTellsNobody() {
+    entity("bk_line", "t_bk_lines", "no: no, label: label, amount: amount");
+    String line = definition("connector.v_bk_line");
+    String published = definition("connector.metric_bk_m");
+    execSql(adminDs, "CREATE OR REPLACE VIEW connector.v_bk_line WITH (security_invoker = true) AS " + unsaid(line));
+    metric("bk_m", "bk_line");   // as the last hub did, over a view that does not say it
+    execSql(adminDs, "CREATE OR REPLACE VIEW connector.metric_bk_m WITH (security_invoker = true) AS "
+        + unsaid(definition("connector.metric_bk_m")));
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 2 WHERE name = 'bk_line'");
+    for (long tenant : List.of(WITH_BLANKS, WITHOUT)) MetricBuilds.publish(adminDs, refreshes, materializer, tenant, "bk_m");
+    int version = version("bk_m");
+
+    assertThat(upgraded()).containsExactly("bk_line");
+
+    for (long tenant : List.of(WITH_BLANKS, WITHOUT)) assertThat(owed("bk_m", tenant)).isFalse();
+    assertThat(definition("connector.v_bk_line")).isEqualTo(line);
+    assertThat(published).contains("app.current_tenant");
+    assertThat(definition("connector.metric_bk_m")).contains("app.current_tenant");
+    metric("bk_m", "bk_line");
+    assertThat(version("bk_m")).isGreaterThan(version);
+    int again = version("bk_m");
+    boolean same = Jdbc.transaction(adminDs, "same", c -> {
+      return MetricViewCompiler.sameDefinition(c, "bk_m", version, again);
+    });
+    assertThat(same).as("applied again unchanged").isTrue();
+    assertThat(upgraded()).isEmpty();
+  }
+
+  /** Its Entity cannot be compiled again, and the metric is invalid: its stored result keeps to a tenant all the same. */
+  @Test
+  void aPublishedViewSaysItsTenantWhateverBecomesOfItsEntity() {
+    execSql(adminDs, "CREATE OR REPLACE VIEW connector.metric_bk_m WITH (security_invoker = true) AS "
+        + unsaid(definition("connector.metric_bk_m")));
+    execSql(adminDs, "UPDATE core.metric_manifest SET status = 'invalid', invalid_reason = 'test' WHERE name = 'bk_m'");
+    execSql(adminDs, "ALTER TABLE connector.t_bk_lines RENAME COLUMN amount TO amount_moving");
+
+    assertThat(upgraded()).as("the Entity waits").isEmpty();
+
+    assertThat(definition("connector.metric_bk_m")).contains("app.current_tenant");
+  }
+
+  /** What is left is asked of the hub before a dump: an Entity given up after its tries is still counted. */
+  @Test
+  void theHealthSaysHowManyViewsAreLeft() {
+    int others = upgrade.left() - 1;
+    execSql(adminDs, "ALTER TABLE connector.t_bk_lines RENAME COLUMN amount TO amount_moving");
+    for (int turn = 1; turn <= 4; turn++) upgraded();
+
+    given().headers(TestIdentity.tenantAndUser(1)).get("/api/platform/health").then().statusCode(200)
+        .body("views.status", equalTo("pending")).body("views.left", equalTo(others + 1));
+
+    execSql(adminDs, "ALTER TABLE connector.t_bk_lines RENAME COLUMN amount_moving TO amount");
+    upgrade.forgetFailures();
+    assertThat(upgraded()).containsExactly("bk_line");
+    assertThat(upgrade.left()).isEqualTo(others);
+  }
+
+  private String definition(String view) {
+    return Jdbc.queryOne(adminDs, "definition", "SELECT rtrim(pg_get_viewdef(?::regclass), ';')", ps -> ps.setString(1, view),
+        rs -> rs.getString(1)).orElseThrow();
+  }
+
+  private int version(String metric) {
+    return Jdbc.queryOne(adminDs, "version", "SELECT definition_version FROM core.metric_manifest WHERE name = ?",
+        ps -> ps.setString(1, metric), rs -> rs.getInt(1)).orElseThrow();
+  }
+
+  /** {@code definition}, as PostgreSQL prints it, without the tenant it says. */
+  private static String unsaid(String definition) {
+    String tenant = "\\([a-z_.]*tenant_id = \\(NULLIF\\(current_setting\\('app.current_tenant'::text, true\\), ''::text\\)\\)::bigint\\)";
+    String without = definition.replaceAll(" AND " + tenant, "").replaceAll("WHERE " + tenant, "");
+    assertThat(without).as(definition).isNotEqualTo(definition).doesNotContain("current_tenant");
+    return without;
+  }
+
   /** Stopped after the view was replaced: the next turn goes on from there, and tells once. */
   @Test
   void oneStoppedInBetweenGoesOnFromThere() {
     assertThat(upgraded()).containsExactly("bk_line");
     MetricBuilds.publish(adminDs, refreshes, materializer, WITH_BLANKS, "bk_m");
-    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 0 WHERE name = 'bk_line'");
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = -3 WHERE name = 'bk_line'");
     AtomicInteger firstSteps = new AtomicInteger();
     entities.afterUpgradeScan(firstSteps::incrementAndGet);
 
@@ -355,6 +441,19 @@ class StoredViewUpgradeIT {
     assertThat(firstSteps).as("the view is this hub's already").hasValue(0);
     assertThat(owed("bk_m", WITH_BLANKS)).isTrue();
     assertThat(upgraded()).isEmpty();
+  }
+
+  /** #2890: the last hub stopped in between, its view in its own form: nothing is skipped of this one's. */
+  @Test
+  void oneTheLastHubStoppedInBetweenIsCompiledAgain() {
+    entity("bk_line", "t_bk_lines", "no: no, label: label, amount: amount");
+    String line = definition("connector.v_bk_line");
+    execSql(adminDs, "CREATE OR REPLACE VIEW connector.v_bk_line WITH (security_invoker = true) AS " + unsaid(line));
+    execSql(adminDs, "UPDATE connector.entity_manifest SET view_form = 0 WHERE name = 'bk_line'");
+
+    assertThat(upgraded()).containsExactly("bk_line");
+
+    assertThat(definition("connector.v_bk_line")).isEqualTo(line);
   }
 
   /** A shared Entity joining a shared metric: its Processes judge without the metric until its next result, which reaches all. */
@@ -491,9 +590,16 @@ class StoredViewUpgradeIT {
   }
 
   /** Every tenant's: the admin role reads past row-level security. */
+  /** What each tenant reads of the view, one after the other. */
   private List<String> keys(String entity) {
-    return Jdbc.query(adminDs, "keys", "SELECT no FROM connector.t_bk_lines l WHERE EXISTS (SELECT 1 FROM connector.v_"
-        + entity + " v WHERE v.no = l.no) ORDER BY tenant_id", ps -> {}, rs -> rs.getString(1));
+    return Jdbc.transaction(adminDs, "keys", c -> {
+      List<String> keys = new ArrayList<>();
+      for (long tenant : List.of(WITH_BLANKS, WITHOUT)) {
+        TenantReads.name(c, tenant);
+        keys.addAll(Jdbc.query(c, "keys", "SELECT no FROM connector.v_" + entity + " ORDER BY no", ps -> {}, rs -> rs.getString(1)));
+      }
+      return keys;
+    });
   }
 
   private String served(String metric, long tenant) {

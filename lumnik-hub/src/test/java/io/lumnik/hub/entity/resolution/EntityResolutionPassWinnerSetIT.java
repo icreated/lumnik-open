@@ -2,11 +2,12 @@ package io.lumnik.hub.entity.resolution;
 
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
 import io.lumnik.hub.entity.EntityRegistry;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -87,7 +88,7 @@ class EntityResolutionPassWinnerSetIT {
           + "id BIGSERIAL PRIMARY KEY, tenant_id bigint NOT NULL, _run_id uuid, "
           + "\"CUSTOMER_ID\" text, \"EMAIL_COL\" text)");
     }
-    registry.put(new EntityManifestParser().parse(MANIFEST), null);
+    SharedEntities.store(MANIFEST, null);
     // Inserted in this order, so ids 1..12. Winners for TENANT, by id: c2 (3), c1 (5), c3 (7), c4 (8),
     // c5 (10), c6 (12) — six rows, three pages at batch size 2.
     insert(TENANT, RUN_1, "c1", "a1");          // 1   superseded by 2, then 5
@@ -102,6 +103,11 @@ class EntityResolutionPassWinnerSetIT {
     insert(TENANT, RUN_2, "c5", "e1");          // 10
     insert(TENANT, RUN_2, "c6", "f1");          // 11  superseded within the same run
     insert(TENANT, RUN_2, "c6", "f2");          // 12  c6's latest
+  }
+
+  @AfterEach
+  void removeEntities() {
+    SharedEntities.remove(ENTITY);
   }
 
   @Test

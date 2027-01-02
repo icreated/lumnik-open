@@ -55,10 +55,15 @@ public class PlatformIndexer {
         if (indexOnStartup) reindex();
     }
 
+    /** Whether this hub has an embedding model: none on Open, nor with {@code lumnik.ai.enabled=false}. */
+    public boolean hasModel() {
+        return !embeddingPorts.isUnsatisfied();
+    }
+
     public void reindex() {
         // No embedding model (Open, or lumnik.ai.enabled=false): there is nothing to index with, and
         // the status must not claim otherwise. Not a warning: it is a state, not a fault.
-        if (embeddingPorts.isUnsatisfied()) {
+        if (!hasModel()) {
             LOG.info("Platform index skipped: no embedding model is available");
             return;
         }

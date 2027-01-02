@@ -3,9 +3,8 @@ package io.lumnik.hub.entity.resolution;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.common.sql.Jdbc;
 import io.lumnik.hub.entity.EntityManifest;
-import io.lumnik.hub.entity.EntityManifestParser;
-import io.lumnik.hub.entity.EntityRegistry;
 import io.lumnik.hub.event.consumer.SchedulerPausedProfile;
+import io.lumnik.hub.testsupport.SharedEntities;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -38,7 +37,6 @@ class EntityResolutionRunColumnIT {
     private static final AtomicLong NEXT_TENANT = new AtomicLong(98_400);
 
     @Inject EntityResolutionPass pass;
-    @Inject EntityRegistry registry;
     @Inject @DataSource("admin") AgroalDataSource adminDs;
 
     private final List<String> tables = new ArrayList<>();
@@ -46,7 +44,7 @@ class EntityResolutionRunColumnIT {
 
     @AfterEach
     void clean() {
-        entities.values().forEach(m -> registry.remove(m.name()));
+        entities.values().forEach(m -> SharedEntities.remove(m.name()));
         for (String t : tables) {
             sql("DROP TABLE IF EXISTS connector." + t);
             sql("DELETE FROM connector.hybrid_table WHERE table_schema = 'connector' AND table_name = '" + t + "'");
@@ -170,7 +168,7 @@ class EntityResolutionRunColumnIT {
         EntityManifest known = entities.get(table);
         if (known != null) return known;
         String name = "Res2164" + table.replaceAll("\\D", "");
-        EntityManifest m = new EntityManifestParser().parse("""
+        EntityManifest m = SharedEntities.store("""
             kind: Entity
             name: %s
             sources:
@@ -184,8 +182,7 @@ class EntityResolutionRunColumnIT {
               cascade:
                 - id: email
                   exact: { fields: [email] }
-            """.formatted(name, table, table));
-        registry.put(m, null);
+            """.formatted(name, table, table), null);
         entities.put(table, m);
         return m;
     }

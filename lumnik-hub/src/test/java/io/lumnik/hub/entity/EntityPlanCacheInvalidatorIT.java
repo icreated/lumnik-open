@@ -3,7 +3,6 @@ package io.lumnik.hub.entity;
 import io.agroal.api.AgroalDataSource;
 import io.lumnik.extraction.spi.ask.SchemaCard;
 import io.lumnik.hub.ask.EntitySchemaBuilder;
-import io.lumnik.hub.ask.ReadonlyTransactionsProfile;
 import io.lumnik.hub.ask.SchemaCardStore;
 import io.lumnik.hub.testsupport.RegisteredTables;
 import io.lumnik.hub.testsupport.YamlBody;
@@ -11,7 +10,6 @@ import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
-import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,7 +39,6 @@ import static org.mockito.Mockito.verify;
  * that read entity views after an apply has committed, and only then.
  */
 @QuarkusTest
-@TestProfile(ReadonlyTransactionsProfile.class)
 class EntityPlanCacheInvalidatorIT {
 
   @Inject @DataSource("admin") AgroalDataSource adminDs;

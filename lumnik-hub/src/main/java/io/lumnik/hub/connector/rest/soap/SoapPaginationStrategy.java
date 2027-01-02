@@ -5,7 +5,6 @@ import io.lumnik.hub.connector.exceptions.ConfigValidationException;
 import io.lumnik.hub.connector.rest.RestRequest;
 import io.lumnik.hub.connector.rest.RestResponse;
 import io.lumnik.hub.connector.rest.pagination.EndpointConfig;
-import io.lumnik.hub.connector.rest.pagination.JsonPathExtractor;
 import io.lumnik.hub.connector.rest.pagination.PagesRead;
 import io.lumnik.hub.connector.rest.pagination.PaginationStrategy;
 import io.lumnik.hub.connector.rest.pagination.PaginationSupport;
@@ -92,24 +91,23 @@ public class SoapPaginationStrategy implements PaginationStrategy {
             String.valueOf(pageSize), String.valueOf(cursor), String.valueOf(cursor / pageSize + 1), secrets);
     }
 
-    /** Stop signals, in priority order. A null/missing flag is treated as "stop" (never loops forever).
-     *  XML carries no types, so a flag may arrive as the STRING "true"/"false" (XmlMapper) OR a real
-     *  JSON boolean (if a service returns JSON-ish) — {@link #truthy}/{@link #falsey} accept both, and
-     *  must read into Object (a String value would ClassCastException if read into Boolean). */
+    /** The pre-flight refuses a flag the run would: read here, with nothing to add to the page. */
+    @Override
+    public String firstPageNote(RestResponse resp) {
+        hasMore(resp);
+        return "";
+    }
+
+    /** Stop signals, in priority order. A flag that is missing stops the read: it never loops for ever. */
     private boolean hasMore(RestResponse resp) {
         if (lastPagePath != null) {
-            Object last = JsonPathExtractor.read(resp.json(), lastPagePath);
-            return falsey(last);                          // more only when LastPage is explicitly false
+            return Boolean.FALSE.equals(PaginationSupport.xmlFlag(resp.json(), lastPagePath, "last_page_path"));
         }
         if (hasMorePath != null) {
-            Object hm = JsonPathExtractor.read(resp.json(), hasMorePath);
-            return truthy(hm);
+            return Boolean.TRUE.equals(PaginationSupport.xmlFlag(resp.json(), hasMorePath, "has_more_path"));
         }
         return items(resp).size() >= pageSize;            // no flag → stop on a short page
     }
-
-    private static boolean truthy(Object v) { return v != null && "true".equalsIgnoreCase(String.valueOf(v).trim()); }
-    private static boolean falsey(Object v) { return v != null && "false".equalsIgnoreCase(String.valueOf(v).trim()); }
 
     private static String str(Object o) { return o == null ? null : String.valueOf(o); }
 

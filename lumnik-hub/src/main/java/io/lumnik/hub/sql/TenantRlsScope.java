@@ -17,12 +17,8 @@ import java.sql.Statement;
  * is transaction-scoped: on an autocommit connection each statement commits into its own
  * empty transaction and is discarded before the query, silently leaving RLS unenforced.
  *
- * <p>That precondition is now <b>enforced</b>, not merely documented. The guard this class
- * previously ruled out tested {@code getAutoCommit()}, which is unusable here because the
- * {@code %test} profile pins {@code readonly.jdbc.transactions=DISABLED} and so makes every
- * test connection autoCommit — including correct {@code @Transactional} paths.
- * {@link QuarkusTransaction#getStatus()} asks the transaction manager instead of the
- * connection, so it is independent of datasource enlistment and works under {@code %test}.
+ * <p>That precondition is <b>enforced</b>, not merely documented: {@link QuarkusTransaction#getStatus()} asks the
+ * transaction manager, and no profile takes the readonly datasource out of its transactions (#2980), tests included.
  * The guard refuses only a thread with no transaction at all ({@code STATUS_NO_TRANSACTION}):
  * any other status passes, exactly what the deprecated {@code isActive()} answered (#2562).
  *
@@ -34,6 +30,12 @@ import java.sql.Statement;
  * something carrying tenant isolation; failing loudly is the point.
  */
 public final class TenantRlsScope {
+
+    /**
+     * The rows of the connection's tenant; none when it names none. Word for word what the {@code tenant_isolation}
+     * policies say, so PostgreSQL plans the two as one: a view that says it too reads as fast (#2890).
+     */
+    public static final String OWN_ROWS = "tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::bigint";
 
     private TenantRlsScope() {
     }
@@ -108,8 +110,7 @@ public final class TenantRlsScope {
     private static void bind(Connection c, long tenantId) throws SQLException {
         // No JDBC setReadOnly here, deliberately: Agroal (since Quarkus 3.33) refuses to
         // modify read-only state on a JTA-enlisted connection — every production caller is
-        // enlisted, so the call 500'd all four readers (caught by the OTK publish proof,
-        // never by %test, whose readonly datasource does not enlist). Read-only-ness is not
+        // enlisted, so the call 500'd all four readers (caught by the OTK publish proof). Read-only-ness is not
         // lost: this datasource runs as lumnik_readonly, whose ROLE carries
         // default_transaction_read_only=on and SELECT-only grants — the physical firewall
         // is the role, not a driver flag. TenantRlsScopeEnlistedIT pins the enlisted posture.

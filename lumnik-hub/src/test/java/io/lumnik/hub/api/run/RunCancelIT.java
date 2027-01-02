@@ -9,6 +9,7 @@ import io.lumnik.hub.connector.domain.ConnectorRun;
 import io.lumnik.hub.connector.repository.ConnectorRepository;
 import io.lumnik.hub.connector.repository.ConnectorRunRepository;
 import io.lumnik.hub.connector.runtime.ConnectorEngine;
+import io.lumnik.hub.connector.runtime.RunCancelRequests;
 import io.lumnik.testkit.auth.TestIdentity;
 import io.quarkus.agroal.DataSource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -38,6 +39,7 @@ import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 
 /**
@@ -58,6 +60,7 @@ class RunCancelIT {
     // ConnectorEngine bean — Quarkus installs this same spy instance app-wide, so RunAdminResource's
     // own injected engine field sees the stub too.
     @InjectSpy ConnectorEngine engine;
+    @Inject RunCancelRequests requests;
     @Inject ConnectorRepository connectors;
     @Inject ConnectorRunRepository runs;
     @Inject UserTransaction utx;
@@ -95,6 +98,12 @@ class RunCancelIT {
                             break;
                         }
                     }
+                    // Asked between the row's Running and its loop's start, the cancel is written on the run (#2894): read as
+                    // the tick reads it, which is off in tests.
+                    while (accepted.get() && !ended.get()) {
+                        requests.read();
+                        Thread.sleep(30);
+                    }
                 } catch (Throwable t) {
                     // A wrong body (or any other assertion failure) must surface as ITS OWN failure,
                     // not be swallowed by this daemon thread and misreported later as "202 never
@@ -122,6 +131,36 @@ class RunCancelIT {
             .as("the door must have answered 202 while a chunk loop was actually watching the run")
             .isTrue();
         assertThat(readStatus(acceptedRunId.get())).isEqualTo("Cancelled");
+    }
+
+    /**
+     * #2894: two hubs on one database, the cancel answered by the one that does not run it — here the first answer of
+     * {@code cancel}. Stubbed before the run starts: the engine's own threads call the spy as soon as it does. The ask is
+     * written on the run, and the hub that runs it reads it.
+     */
+    @Test
+    @Timeout(120)
+    void aRunOfAnotherHub_isAccepted_andThatHubEndsIt() throws Exception {
+        UUID connectorId = createSlowJdbcConnector("src_run_cancel_other_hub", "src_id", 20_000, 20);
+        AtomicBoolean otherHub = new AtomicBoolean(true);
+        Mockito.doAnswer(asked -> otherHub.getAndSet(false) ? false : asked.callRealMethod()).when(engine).cancel(any());
+        Future<RunStatus> future = engine.submitAsync(connectorId, new RunTrigger.Manual(TENANT));
+        List<UUID> running = runningRunIds(connectorId);
+        while (running.isEmpty() && !future.isDone()) running = runningRunIds(connectorId);
+        assertThat(running).as("the run is under way").hasSize(1);
+        UUID runId = running.getFirst();
+        given().headers(TestIdentity.tenantAndUser(TENANT))
+            .when().post("/api/platform/runs/" + runId + "/cancel")
+            .then().statusCode(202).body("status", equalTo("cancellation requested")).body("runId", equalTo(runId.toString()));
+
+        assertThat(future.isDone()).as("asked, and not read yet").isFalse();
+        // as the tick does, again and again: the row says Running before the run's loop starts, and a read in between finds no run
+        while (!future.isDone()) {
+            requests.read();
+            Thread.sleep(30);
+        }
+        future.get();   // done is also what a worker that failed is: its exception must come out
+        assertThat(readStatus(runId)).as("the hub that runs it read the ask").isEqualTo("Cancelled");
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -166,7 +205,7 @@ class RunCancelIT {
             .headers(TestIdentity.tenantAndUser(TENANT))
             .when().post("/api/platform/runs/" + runId + "/cancel")
             .then().statusCode(409)
-                .body("error", equalTo("run " + runId + " is not in flight on this hub"));
+                .body("error", equalTo("no hub is running run " + runId + ": it is marked Failed within a minute"));
 
         assertThat(readStatus(runId)).isEqualTo("Running");
     }

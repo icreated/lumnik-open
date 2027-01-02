@@ -63,6 +63,7 @@ class JdbcSourceAddHonestyIT {
       st.execute("CREATE TABLE erp.orders (order_id BIGINT PRIMARY KEY, updated TIMESTAMP)");
       st.execute("CREATE TABLE ref_codes (code TEXT PRIMARY KEY, label TEXT)");         // nothing to watermark on
       st.execute("CREATE TABLE \"order-lines\" (id BIGINT PRIMARY KEY)");                // not a plain identifier
+      st.execute("CREATE TABLE " + LONG_NAME + " (id BIGINT PRIMARY KEY)");              // t_ before it is 64 characters
     }
   }
 
@@ -85,6 +86,19 @@ class JdbcSourceAddHonestyIT {
         .when().get("/api/platform/sources/jdbc/erp-nopk/tables")
         .then().statusCode(200)
               .body("tables.size()", is(0));
+  }
+
+  /** #2893: PostgreSQL would cut its hub table's name, and no run would find the table again. */
+  private static final String LONG_NAME = "a".repeat(62);
+
+  @Test
+  void add_refuses_a_table_whose_hub_table_postgres_would_cut() {
+    given().headers(TestIdentity.tenantAndUser(1))
+        .contentType(ContentType.JSON)
+        .body(add("erp-long", Map.of("table", LONG_NAME)))
+        .when().post("/api/platform/sources/jdbc/add")
+        .then().statusCode(400)
+              .body("error", containsString("PostgreSQL keeps 63 of a name"));
   }
 
   @Test

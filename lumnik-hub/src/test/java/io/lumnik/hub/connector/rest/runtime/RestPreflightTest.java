@@ -525,6 +525,20 @@ class RestPreflightTest {
         assertThat(empty.items()).isZero();
     }
 
+    /** #2887: a flag the run refuses is not {@code ok} here; a page with no row is, as in a run. */
+    @Test
+    void aSoapFlagThatIsNoBooleanIsRefusedAndAnEmptyPageStaysOk() {
+        String page = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><Out><LastPage>%s</LastPage></Out></s:Body></s:Envelope>";
+
+        RestPreflight.Verdict unreadable = answering(200, page.formatted("N"), soapEndpoint());
+        assertThat(unreadable.ok()).isFalse();
+        assertThat(unreadable.detail()).contains("pagination.last_page_path must read true, false, 1 or 0");
+
+        RestPreflight.Verdict empty = answering(200, page.formatted("1"), soapEndpoint());
+        assertThat(empty.ok()).isTrue();
+        assertThat(empty.items()).isZero();
+    }
+
     private RestPreflight.Verdict answeringWith(Map<String, List<String>> headers, ConnectorEndpoint ep) {
         preflight.authReg = noAuth();
         preflight.http = new RestHttpClient(TestOutbound.ADDRESSES) {

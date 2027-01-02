@@ -31,6 +31,7 @@ import io.lumnik.hub.process.RowWatchStore;
 import io.lumnik.hub.search.mark.SearchProjectionMarkStore;
 import io.lumnik.hub.sql.HubRelations;
 import io.lumnik.hub.sql.JoinKeys;
+import io.lumnik.hub.sql.TenantRlsScope;
 import io.lumnik.hub.tenant.DeploymentTenancy;
 import io.lumnik.hub.tenant.ManifestOwner;
 import io.lumnik.hub.unit.UnitsStore;
@@ -1709,8 +1710,24 @@ public class EntityViewCompiler {
     } else {
       return alias == null ? rel : rel + " " + alias;
     }
-    return "(SELECT * FROM (SELECT *, " + window + " FROM " + rel + ") w WHERE " + keep + ") "
+    return "(SELECT * FROM (SELECT *, " + window + " FROM " + rel + ownRows(table, sources, " WHERE ", "") + ") w WHERE " + keep + ") "
         + (alias == null ? quoteIdent(table) : alias);
+  }
+
+  /**
+   * #2890: what keeps a view to one tenant whoever reads it, {@code lumnik_admin} or the owner of the database a customer
+   * leaves with: {@code lead}, then the rows of the connection's tenant in {@code table}, under {@code alias} ({@code ""}:
+   * none). Nothing for another Entity's view, which says it itself, nor for a table that names no tenant.
+   */
+  static String ownRows(String table, Sources sources, String lead, String alias) {
+    // a view may have a tenant_id too: a column of the customer's, its own tenant's, say
+    return entityNameFromView(SCHEMA + "." + table) != null || sources.typeOf(table, "tenant_id") == null ? ""
+        : lead + alias + TenantRlsScope.OWN_ROWS;
+  }
+
+  /** {@link #ownRows} beside a {@link #current} that reads the table as it is; the other says it before it ranks the rows. */
+  private static String ownPlainRows(String table, Sources sources, String latestBy, String alias) {
+    return latestBy != null || sources.history().contains(table) ? "" : ownRows(table, sources, " AND ", alias);
   }
 
   /** The PG server message's first line, without the "ERROR: " prefix. */
@@ -1956,12 +1973,16 @@ public class EntityViewCompiler {
   /**
    * The form {@link #viewBody} compiles, stored beside each manifest (V158) and raised when a rule of the view changes for
    * the Entities already stored: {@link StoredViewUpgrade} compiles the earlier ones again. Whoever raises it says in
-   * {@link #recompileEarlierForm} which tenants' rows its rule moves. 2: a key of spaces is none (#2789).
+   * {@link #recompileEarlierForm} which tenants' rows its rule moves. 2: a key of spaces is none (#2789). 3: the view
+   * keeps to the connection's tenant itself (#2890), which moves no row of a reader under row-level security.
    */
-  static final int VIEW_FORM = 2;
+  static final int VIEW_FORM = 3;
 
-  /** The upgrade replaced the view, and has not finished: {@link #recompileEarlierForm}'s second step is left. */
-  private static final int VIEW_REPLACED = 0;
+  /**
+   * The upgrade replaced the view, and has not finished: {@link #recompileEarlierForm}'s second step is left. Of this form:
+   * form 2 wrote 0 there, over a view that does not say its tenant.
+   */
+  private static final int VIEW_REPLACED = -VIEW_FORM;
 
   /**
    * A stored Entity whose view is not known to be of this hub's form: of an earlier one, or written since by a hub that
@@ -2003,35 +2024,66 @@ public class EntityViewCompiler {
     EarlierForm e = before.get();
     EntityManifest m = parser.parse(e.yaml());
     Set<Long> told = new TreeSet<>();
+    if (e.keyed() && sameRules(m)) {   // #2890: only its tenant to say, and no row moves: nobody is told
+      afterUpgradeScan.run();
+      return underItsLocks(e, m, Set.of(), c -> {
+        replacedAgain(c, e, m, true);
+        writeForm(c, name, VIEW_FORM);
+      });
+    }
     if (!e.replaced()) {
       // the sources are read before any lock is held: a big table would keep the view's readers waiting
       told.addAll(tenantsMoved(m, e.owner(), true));
       afterUpgradeScan.run();
       if (!underItsLocks(e, m, told, c -> {
-        if (!compiledAgainInPlace(c, m))
-          throw new IllegalStateException("its view has other columns");
+        replacedAgain(c, e, m, false);
         writeForm(c, name, VIEW_REPLACED);
       })) return false;
     }
     Set<Long> since = tenantsMoved(m, e.owner(), false);
     since.removeAll(told);
-    return underItsLocks(new EarlierForm(name, e.yaml(), e.owner(), true), m, since, c -> {
+    return underItsLocks(new EarlierForm(name, e.yaml(), e.owner(), true, false), m, since, c -> {
       if (m.resolution() != null) forgetBlankIdentities(c, e.owner(), name);
       writeForm(c, name, VIEW_FORM);
     });
   }
 
+  /** The view of {@code e} in this hub's form; {@code sameFigures}: the metrics that read it keep their definition (#2890). */
+  private void replacedAgain(Connection c, EarlierForm e, EntityManifest m, boolean sameFigures) throws SQLException {
+    if (!compiledAgainInPlace(c, m)) throw new IllegalStateException("its view has other columns");
+    if (sameFigures) metrics.restateOver(c, movedWith(c, e.owner(), List.of(e.name())).keySet());
+  }
+
+  /** Whether the stored view of {@code m} differs from this hub's by the rules {@link #withoutTheRules} knows at most. */
+  private boolean sameRules(EntityManifest m) {
+    return Jdbc.transaction(adminDs, "EntityViewCompiler.sameRules", c -> {
+      return sameRules(c, m, existingTypes(c, m));
+    });
+  }
+
+  private boolean sameRules(Connection c, EntityManifest m, Map<String, String> types) {
+    return withoutTheRules(definitionOf(c, m.name())).equals(withoutTheRules(definitionNow(c, m, compileSources(c, m, types, Map.of()))));
+  }
+
+  private static Map<String, String> existingTypes(Connection c, EntityManifest m) {
+    Map<String, String> types = columnTypesOf(c, viewName(m.name()));
+    if (types.isEmpty()) throw new IllegalStateException("it has no view");
+    return types;
+  }
+
   /**
    * A stored Entity whose view is of an earlier form: its name, its definition, its owner, null for a shared one, and
-   * whether its view is this hub's already ({@link #VIEW_REPLACED}).
+   * whether its view is this hub's already ({@link #VIEW_REPLACED}), and whether a key of spaces is none there already
+   * (form 2).
    */
-  private record EarlierForm(String name, String yaml, Long owner, boolean replaced) {}
+  private record EarlierForm(String name, String yaml, Long owner, boolean replaced, boolean keyed) {}
 
   private static Optional<EarlierForm> earlierForm(Connection c, String name, String lock) {
     return Jdbc.queryOne(c, "EntityViewCompiler.earlierForm", "SELECT yaml_text, owner_tenant_id, view_form = "
-        + VIEW_REPLACED + " AND view_form_at IS NOT DISTINCT FROM updated_at FROM connector.entity_manifest WHERE name = ? AND "
+        + VIEW_REPLACED + " AND view_form_at IS NOT DISTINCT FROM updated_at, view_form >= 2 AND view_form_at IS NOT DISTINCT FROM "
+        + "updated_at FROM connector.entity_manifest WHERE name = ? AND "
         + EARLIER + lock, ps -> ps.setString(1, name),
-        rs -> new EarlierForm(name, rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3)));
+        rs -> new EarlierForm(name, rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3), rs.getBoolean(4)));
   }
 
   private static void writeForm(Connection c, String name, int form) {
@@ -2067,10 +2119,8 @@ public class EntityViewCompiler {
    */
   private Set<Long> tenantsMoved(EntityManifest m, Long owner, boolean asStored) {
     return Jdbc.transaction(adminDs, "EntityViewCompiler.tenantsMoved", c -> {
-      Map<String, String> types = columnTypesOf(c, viewName(m.name()));
-      if (types.isEmpty()) throw new IllegalStateException("it has no view");
-      if (asStored && !withoutTheKeyRule(definitionOf(c, m.name())).equals(withoutTheKeyRule(
-          definitionNow(c, m, compileSources(c, m, types, Map.of()))))) return new TreeSet<>(refreshes.universe(c, owner));
+      Map<String, String> types = existingTypes(c, m);
+      if (asStored && !sameRules(c, m, types)) return new TreeSet<>(refreshes.universe(c, owner));
       return tenantsWithABlankKey(c, m, owner);
     });
   }
@@ -2086,9 +2136,13 @@ public class EntityViewCompiler {
     return now;
   }
 
-  /** A view's definition without what {@link #keyed(String)} adds, as the database prints it; its parentheses fall with it. */
-  private static String withoutTheKeyRule(String definition) {
-    return definition.replaceAll("[()]", "").replaceAll("\\s+", " ").replaceAll(" AND btrim\\S+ <> ''::text", "");
+  /**
+   * A view's definition without what {@link #keyed(String)} and {@link #ownRows} add, as the database prints it; its
+   * parentheses fall with it.
+   */
+  private static String withoutTheRules(String definition) {
+    return definition.replaceAll("[()]", "").replaceAll("\\s+", " ").replaceAll(" AND btrim\\S+ <> ''::text", "")
+        .replaceAll(" (AND|WHERE) \\S*tenant_id = NULLIFcurrent_setting'app\\.current_tenant'::text, true, ''::text::bigint", "");
   }
 
   /**
@@ -2133,7 +2187,8 @@ public class EntityViewCompiler {
     EntityManifest beneath = readable(storedYaml(c, List.of(inner)).values().stream().findFirst().orElse(null));
     if (beneath == null) return new TreeSet<>(refreshes.universe(c, owner));
     Set<Long> tenants = new TreeSet<>();
-    boolean keyed = beneath.resolution() == null && earlierForm(c, inner.toLowerCase(Locale.ROOT), "").isEmpty();
+    boolean keyed = beneath.resolution() == null && earlierForm(c, inner.toLowerCase(Locale.ROOT), "")
+        .filter(f -> !f.keyed()).isEmpty();
     for (String column : texts) {
       if (keyed && beneath.match().contains(column)) continue;
       if (!beneath.fusedColumns().contains(column)) return new TreeSet<>(refreshes.universe(c, owner));
@@ -2292,7 +2347,7 @@ public class EntityViewCompiler {
     return sb.append(", jsonb_build_object(").append(ambiguity).append(") AS ")
         .append(quoteIdent(LOOKUP_AMBIGUITY)).append(" FROM ")
         .append(current(j.table(), List.of(key), sources, null, null)).append(" WHERE ").append(quoteIdent(j.to()))
-        .append(" IS NOT NULL GROUP BY 1)").toString();
+        .append(" IS NOT NULL").append(ownPlainRows(j.table(), sources, null, "")).append(" GROUP BY 1)").toString();
   }
 
   /** The fused {@code from} of row {@code alias}, compared as the lookup's key it meets ({@link #lookupToKey}). */
@@ -2549,7 +2604,7 @@ public class EntityViewCompiler {
   /** What a source branch reads, whole: the source's current rows ({@link #current}) that carry a whole match key. */
   private static String sourceRows(EntityManifest.Source s, List<String> key, Sources sources) {
     return keyRows(current(s.table(), key.stream().map(k -> quoteIdent(k)).toList(), sources, s.latestBy(), null),
-        s, key, sources);
+        s, key, sources) + ownPlainRows(s.table(), sources, s.latestBy(), "");
   }
 
   /**
@@ -2761,8 +2816,9 @@ public class EntityViewCompiler {
     cte.append(", ei.entity_id AS ").append(quoteIdent("_entity_id"))
        .append(", ei.state AS ").append(quoteIdent("_resolution"));
     cte.append(" FROM ").append(current(s.table(), List.of(key), sources, null, "s"))
-       .append(identityJoin(m, s, identity));
-    cte.append(" WHERE ").append(keyed(identity, sources.typeOf(s.table(), column)));
+       .append(identityJoin(m, s, identity)).append(" AND ei.").append(TenantRlsScope.OWN_ROWS);
+    cte.append(" WHERE ").append(keyed(identity, sources.typeOf(s.table(), column)))
+       .append(ownPlainRows(s.table(), sources, null, "s."));
   }
 
   /** The crosswalk of a source row, {@code ei}, by its {@code identity}: absent while nothing resolved it. */

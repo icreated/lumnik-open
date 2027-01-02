@@ -90,7 +90,12 @@ func printPlainWarnings(cmd *cobra.Command, resp []byte) {
 	if json.Unmarshal(resp, &body) != nil {
 		return // another door's warnings are objects, and have their own renderer
 	}
-	for _, w := range body.Warnings {
+	printWarnings(cmd, body.Warnings)
+}
+
+// printWarnings says what the hub warned of in a write it accepted: on stderr, and the exit stays 0.
+func printWarnings(cmd *cobra.Command, warnings []string) {
+	for _, w := range warnings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 	}
 }

@@ -188,7 +188,7 @@ final class EmptyCells {
     private static int predicateEnd(List<Token> t, int i) {
         if (i + 1 >= t.size()) return -1;
         if (isKeyword(t.get(i), "like") || isKeyword(t.get(i), "ilike")) {
-            if (t.get(i + 1).kind() != Kind.STRING || t.get(i + 1).text().replaceAll("[%_]", "").isBlank()) return -1;
+            if (t.get(i + 1).kind() != Kind.STRING || t.get(i + 1).text().replaceAll("(?<!\\\\)[%_]", "").isBlank()) return -1;
             boolean escape = i + 3 < t.size() && isKeyword(t.get(i + 2), "escape") && t.get(i + 3).kind() == Kind.STRING;
             return escape ? i + 4 : i + 2;
         }
